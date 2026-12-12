@@ -103,12 +103,15 @@ def collect_all(key, months, gus=None, log=print):
     for gu in gus:
         for kind in APIS:
             n = 0
-            for ymd in recent_months(months):
+            for i, ymd in enumerate(recent_months(months)):
                 try:
                     rows = fetch(kind, GU[gu], ymd, key)
                 except Exception as e:
                     fails += 1
                     log(f"[{gu} {kind} {ymd}] 실패: {e}")
+                    if i == 0:  # 첫 달부터 실패하면 활용신청이 안 된 API일 가능성이 커서 건너뜀
+                        log(f"{gu} {kind}: 첫 요청 실패, 이 종류는 건너뜁니다 (활용신청 확인)")
+                        break
                     continue
                 n += len(rows)
                 if rows:
