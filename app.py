@@ -17,7 +17,8 @@ import scoring
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 TRADES = os.path.join(DATA_DIR, "trades.parquet")
-GREEN, BLUE, GRAY, INK = "#0f9d58", "#3b6ef5", "#7b8494", "#1f2430"
+GREEN, BLUE, GRAY, INK, ORANGE = "#0f9d58", "#3b6ef5", "#7b8494", "#1f2430", "#e8710a"
+ZK = scoring.ZONE_KIND
 
 st.set_page_config(page_title="서울 투자 후보 지도", layout="wide")
 
@@ -72,7 +73,9 @@ def mtime(path):
 @st.cache_data(show_spinner="데이터 불러오는 중...")
 def load_all(_t):
     trades = pd.read_parquet(TRADES)
-    return trades, scoring.summarize(trades)
+    summary = scoring.summarize(trades)
+    # 정비구역도 후보 한 줄로 추가 (재개발 구역은 빌라·단독 데이터가 없어 가격은 참고값)
+    return trades, pd.concat([summary, scoring.zone_rows(summary)], ignore_index=True)
 
 
 if not os.path.exists(TRADES):
@@ -110,6 +113,7 @@ with (st.sidebar if IS_DESKTOP else st.expander("🔍 필터 · 점수 기준"))
     kinds = st.multiselect("매물 종류", sorted(summary["종류"].unique()), default=sorted(summary["종류"].unique()))
     budget = st.slider("예산 상한 (억 원)", 3, 50, 15)
     min_age = st.slider("최소 연식 (년)", 0, 50, 25)
+    zone_any = st.checkbox("정비구역 안 단지는 예산·연식과 상관없이 포함", value=True)
     f1, f2 = st.columns(2)
     show = f1.radio("말풍선 표시", ["평당가", "거래가"], horizontal=True)
     basemap = f2.radio("지도 종류", ["일반", "위성"], horizontal=True)
@@ -128,11 +132,25 @@ with (st.sidebar if IS_DESKTOP else st.expander("🔍 필터 · 점수 기준"))
             st.query_params["view"] = view_new
         st.rerun()
 
-base = summary[summary["종류"].isin(kinds) & (summary["최근가_만원"] <= budget * 10000) & (summary["연식"] >= min_age)]
+in_zone = summary["정비구역"] != ""
+fits = (summary["최근가_만원"] <= budget * 10000) & (summary["연식"] >= min_age)
+base = summary[summary["종류"].isin(kinds) & (fits | (summary["종류"] == ZK) | (zone_any & in_zone))]
 ranked = scoring.score(base, weights)
 ranked["id"] = ranked["종류"] + "|" + ranked["구"] + "|" + ranked["동"] + "|" + ranked["이름"] + "|" + ranked["지번"]
 ranked["주소"] = [geo.addr_key(g, d, j) for g, d, j in zip(ranked["구"], ranked["동"], ranked["지번"])]
 ranked = ranked.merge(geo_df.dropna().drop_duplicates("주소"), on="주소", how="left")
+# 정비구역 위치: 구역 안 단지가 있으면 그 위치, 없으면 동 중심 (같은 동 여러 구역은 살짝 띄움)
+_dong_pos = regions[regions["동"] != ""].set_index(["구", "동"])[["위도", "경도"]]
+_seen = {}
+for ix in ranked.index[ranked["종류"] == ZK]:
+    z = ranked.loc[ix]
+    mem = ranked[(ranked["종류"] != ZK) & (ranked["정비구역"] == z["이름"]) & ranked["위도"].notna()]
+    if len(mem):
+        ranked.loc[ix, ["위도", "경도"]] = [mem["위도"].mean(), mem["경도"].mean() + 0.0015]
+    elif (z["구"], z["동"]) in _dong_pos.index:
+        k = _seen[(z["구"], z["동"])] = _seen.get((z["구"], z["동"]), -1) + 1
+        lat, lng = _dong_pos.loc[(z["구"], z["동"])]
+        ranked.loc[ix, ["위도", "경도"]] = [lat + 0.0016 * k, lng + 0.0022 * (k % 2)]
 
 scope = ranked
 if st.session_state.gu:
@@ -201,6 +219,44 @@ def region_map(df, by, pos, zoom):
     return m
 
 
+def zone_card(r):
+    """정비구역을 눌렀을 때 보여주는 카드."""
+    with st.container(border=True):
+        c1, c2 = st.columns([3, 1])
+        c1.markdown(f'<p class="card-title">🏗️ {r["이름"]}</p>'
+                    f'<span class="chip">정비구역</span><span class="chip">{r["구"]} {r["동"]}</span>'
+                    f'<span class="chip">{r["유형"]}</span>', unsafe_allow_html=True)
+        c2.markdown(f'<div style="text-align:right"><div style="font-size:.75rem;color:{GRAY}">투자점수</div>'
+                    f'<div class="big" style="color:{ORANGE}">{r["투자점수"]:.0f}</div></div>', unsafe_allow_html=True)
+        m1, m2, m3 = st.columns(3)
+        m1.markdown(f'<div style="font-size:.85rem">사업 단계</div><div style="font-weight:700;font-size:1.05rem;'
+                    f'line-height:1.3">{r["정비단계"]}</div><div style="font-size:.75rem;color:{GRAY}">기준 {r["기준일"]}</div>',
+                    unsafe_allow_html=True)
+        ref = r["참고평당가_만원"]
+        m2.metric("평당가", pyeong(ref) if pd.notna(ref) else "-", r["가격기준"], delta_color="off")
+        m3.metric("동 6개월 변화", f"{r['동_상승률'] * 100:+.1f}%" if pd.notna(r["동_상승률"]) else "-")
+        if r["메모"]:
+            st.caption(f"📝 {r['메모']}")
+        mem = ranked[(ranked["종류"] != ZK) & (ranked["정비구역"] == r["이름"])]
+        if len(mem):
+            st.markdown("**구역 안 단지**")
+            for m in mem.to_dict("records"):
+                st.caption(f"· {name_of(m)} — {won(m['최근가_만원'])} · 평당 {pyeong(m['평당가_만원'])} · {m['연식']:.0f}년차")
+        else:
+            st.info("구역 안 빌라·단독 실거래 자료가 아직 없어서, 가격은 같은 동 아파트 평당가를 참고로 보여줘요. "
+                    "공공데이터포털에서 연립다세대·단독다가구 API가 승인되면 구역 안 매물과 가격이 여기에 나와요.")
+        l1, l2 = st.columns(2)
+        l1.link_button("🗺️ 카카오맵에서 찾기", "https://map.kakao.com/?q=" + quote(f"서울 {r['구']} {r['동']} {r['이름']}"),
+                       width="stretch")
+        if r["출처"]:
+            l2.link_button("📰 출처 기사 보기", r["출처"], width="stretch")
+        parts = pd.DataFrame({"지표": ["정비사업 단계", "연식(노후도)", "저평가", "가격 흐름"],
+                              "점수": [r["정비점수"], r["연식점수"], r["저평가점수"], r["가격흐름점수"]]})
+        fig = px.bar(parts, x="점수", y="지표", orientation="h", range_x=[0, 100], height=180)
+        fig.update_layout(margin=dict(l=0, r=0, t=10, b=0))
+        st.plotly_chart(fig, width="stretch")
+
+
 left, right = st.columns([3, 2], gap="medium") if IS_DESKTOP else (st.container(), st.container())
 
 # ---------------- 지도 ----------------
@@ -218,13 +274,17 @@ with left:
         if len(pts):
             fmap = new_map(pts["위도"].mean(), pts["경도"].mean(), 16)
             for r in pts.itertuples():
-                val = pyeong(r.평당가_만원) if show == "평당가" else won(r.최근가_만원)
-                html = bubble(val, f"{(r.이름 or '')[:7]} · {r.투자점수:.0f}점", score_color(r.투자점수),
-                              r.id == st.session_state.pick)
+                if r.종류 == ZK:
+                    html = bubble(f"🏗️ {r.이름}", f"{r.정비단계[:9]} · {r.투자점수:.0f}점", ORANGE,
+                                  r.id == st.session_state.pick)
+                else:
+                    val = pyeong(r.평당가_만원) if show == "평당가" else won(r.최근가_만원)
+                    html = bubble(val, f"{(r.이름 or '')[:7]} · {r.투자점수:.0f}점", score_color(r.투자점수),
+                                  r.id == st.session_state.pick)
                 folium.Marker([r.위도, r.경도], icon=folium.DivIcon(html=html, icon_size=(0, 0)),
                               tooltip=f"C|{r.id}").add_to(fmap)
         hint = f"말풍선: {show} · 단지명 · 투자점수 / 누르면 아래에 정보가 나와요"
-        missing = scope[scope["위도"].isna()]
+        missing = scope[scope["위도"].isna() & (scope["종류"] != ZK)]
         if len(missing) and get_key("KAKAO_REST_KEY"):
             if st.button(f"지도에 없는 {len(missing)}곳(빌라·단독 등) 위치 찾기"):
                 with st.spinner("위치 찾는 중..."):
@@ -238,7 +298,7 @@ with left:
     else:
         out = st_folium(fmap, height=MAP_H, width=None, key=f"map_{level}_{st.session_state.gu}_{st.session_state.dong}_{basemap}",
                         returned_objects=["last_object_clicked_tooltip"])
-        st.caption(f"{hint} · 초록 60점↑ 파랑 40점↑")
+        st.caption(f"{hint} · 초록 60점↑ 파랑 40점↑ · 주황 🏗️ 정비구역")
         tip = (out or {}).get("last_object_clicked_tooltip")
         if tip and tip != st.session_state.last_tip:
             st.session_state.last_tip = tip
@@ -254,7 +314,9 @@ with left:
 # ---------------- 선택한 단지 정보 카드 ----------------
 with right if not IS_DESKTOP else right.container(height=MAP_H + 40, border=False):
     sel = ranked[ranked["id"] == st.session_state.pick]
-    if len(sel):
+    if len(sel) and sel.iloc[0]["종류"] == ZK:
+        zone_card(sel.iloc[0])
+    elif len(sel):
         r = sel.iloc[0]
         with st.container(border=True):
             c1, c2 = st.columns([3, 1])
@@ -309,7 +371,13 @@ with right if not IS_DESKTOP else right.container(height=MAP_H + 40, border=Fals
                 zone = f" · 🏗️ {r['정비구역']}({r['정비단계']})" if r["정비구역"] else ""
                 a.markdown(f"**{i}. {name_of(r)}** <span class='chip'>{r['구']} {r['동']}</span>"
                            f"<span class='chip'>{r['종류']}</span>", unsafe_allow_html=True)
-                a.caption(f"{won(r['최근가_만원'])} · 평당 {pyeong(r['평당가_만원'])} · {r['연식']:.0f}년차{zone}")
+                if r["종류"] == ZK:
+                    ref = r["참고평당가_만원"]
+                    a.caption(f"🏗️ {r['정비단계']} · {r['유형']} · 기준 {r['기준일']}"
+                              + (f" · 평당 {pyeong(ref)}({r['가격기준']})" if pd.notna(ref) else ""))
+                else:
+                    over = " · 💸예산 초과" if r["최근가_만원"] > budget * 10000 else ""
+                    a.caption(f"{won(r['최근가_만원'])} · 평당 {pyeong(r['평당가_만원'])} · {r['연식']:.0f}년차{zone}{over}")
                 b.markdown(f"<div style='text-align:right' class='big'><span style='color:{score_color(r['투자점수'])}'>"
                            f"{r['투자점수']:.0f}</span></div>", unsafe_allow_html=True)
                 if b.button("지도", key=f"go_{i}", width="stretch"):
