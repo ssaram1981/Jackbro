@@ -118,12 +118,26 @@ public class MainActivity extends Activity {
         web.saveState(out);
     }
 
+    /** 웹앱 안의 '◀' (위로 돌아가기) 버튼을 찾아 누르는 스크립트. 찾으면 true. */
+    private static final String CLICK_UP_JS =
+            "(function(){function f(d){if(!d)return false;var b=d.querySelectorAll('button');"
+            + "for(var i=0;i<b.length;i++){var t=(b[i].innerText||'').trim();"
+            + "if(t.indexOf('\u25C0')===0){b[i].click();return true;}}"
+            + "var fr=d.querySelectorAll('iframe');for(var j=0;j<fr.length;j++){"
+            + "try{if(f(fr[j].contentDocument))return true;}catch(e){}}return false;}"
+            + "return f(document);})()";
+
     @Override
     public void onBackPressed() {
-        if (web.canGoBack()) {
-            web.goBack();
-        } else {
-            super.onBackPressed();
-        }
+        // 1) 구·동 화면이면 웹앱의 '◀' 버튼을 눌러 한 단계 위로
+        // 2) 처음 화면이면 앱 안 이전 페이지로, 그것도 없으면 앱 종료
+        web.evaluateJavascript(CLICK_UP_JS, result -> {
+            if ("true".equals(result)) return;
+            if (web.canGoBack()) {
+                web.goBack();
+            } else {
+                finish();
+            }
+        });
     }
 }

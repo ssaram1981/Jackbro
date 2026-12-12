@@ -287,6 +287,18 @@ left, right = st.columns([3, 2], gap="medium") if IS_DESKTOP else (st.container(
 # ---------------- 지도 ----------------
 with left:
     level = "dong" if st.session_state.dong else "gu" if st.session_state.gu else "seoul"
+    # 위로 돌아가기 버튼 (안드로이드 앱의 뒤로가기 버튼도 '◀' 버튼을 눌러 줍니다)
+    if level != "seoul":
+        n1, n2, _ = st.columns([1, 1, 2]) if IS_DESKTOP else st.columns(2) + [None]
+        up = f"◀ {st.session_state.gu}" if level == "dong" else "◀ 서울 전체"
+        if n1.button(up, key="nav_up", width="stretch"):
+            st.session_state.dong, st.session_state.pick = None, None
+            if level == "gu":
+                st.session_state.gu = None
+            st.rerun()
+        if n2.button("🏠 처음 화면", key="nav_home", width="stretch"):
+            st.session_state.gu = st.session_state.dong = st.session_state.pick = None
+            st.rerun()
     if level == "seoul":
         fmap = region_map(scope, ["구"], regions[regions["동"] == ""][["구", "위도", "경도"]], 11)
         hint = "구를 누르면 동별로 볼 수 있어요"
