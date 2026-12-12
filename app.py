@@ -262,6 +262,26 @@ def zone_card(r):
         st.plotly_chart(fig, width="stretch")
 
 
+def add_zone_markers(fmap, df, small):
+    """서울·구 지도에도 정비구역을 주황색으로 표시 (누르면 그 구역으로 이동)."""
+    if fmap is None:
+        return
+    for r in df[(df["종류"] == ZK) & df["위도"].notna()].itertuples():
+        if small:
+            folium.CircleMarker([r.위도, r.경도], radius=6, color="#fff", weight=2, fill=True, fill_color=ORANGE,
+                                fill_opacity=1, tooltip=f"C|{r.id}").add_to(fmap)
+        else:
+            html = bubble(f"🏗️ {r.이름}", f"{r.정비단계[:9]}", ORANGE, compact=True)
+            folium.Marker([r.위도, r.경도], icon=folium.DivIcon(html=html, icon_size=(0, 0)),
+                          tooltip=f"C|{r.id}", z_index_offset=1000).add_to(fmap)
+
+
+def go_to(item_id):
+    """후보(단지·정비구역)를 골라 지도를 그 동으로 옮기기. id = 종류|구|동|이름|지번"""
+    parts = item_id.split("|")
+    st.session_state.gu, st.session_state.dong, st.session_state.pick = parts[1], parts[2], item_id
+
+
 left, right = st.columns([3, 2], gap="medium") if IS_DESKTOP else (st.container(), st.container())
 
 # ---------------- 지도 ----------------
@@ -270,9 +290,11 @@ with left:
     if level == "seoul":
         fmap = region_map(scope, ["구"], regions[regions["동"] == ""][["구", "위도", "경도"]], 11)
         hint = "구를 누르면 동별로 볼 수 있어요"
+        add_zone_markers(fmap, scope, small=True)
     elif level == "gu":
         fmap = region_map(scope, ["구", "동"], regions[regions["동"] != ""][["구", "동", "위도", "경도"]], 13)
         hint = "동을 누르면 단지별로 볼 수 있어요"
+        add_zone_markers(fmap, scope, small=False)
     else:
         pts = scope.dropna(subset=["위도"]).head(400)
         fmap = None
@@ -313,7 +335,7 @@ with left:
             elif kind == "R" and level == "gu":
                 st.session_state.dong = val
             elif kind == "C":
-                st.session_state.pick = val
+                go_to(val)
             st.rerun()
 
 # ---------------- 선택한 단지 정보 카드 ----------------
@@ -386,16 +408,25 @@ with right if not IS_DESKTOP else right.container(height=MAP_H + 40, border=Fals
                 b.markdown(f"<div style='text-align:right' class='big'><span style='color:{score_color(r['투자점수'])}'>"
                            f"{r['투자점수']:.0f}</span></div>", unsafe_allow_html=True)
                 if b.button("지도", key=f"go_{i}", width="stretch"):
-                    st.session_state.gu, st.session_state.dong, st.session_state.pick = r["구"], r["동"], r["id"]
+                    go_to(r["id"])
                     st.rerun()
     with tab_zone:
         st.caption("뉴스·고시 기준 정비구역 목록 (현재 마포구만). 기준일이 오래된 곳은 최신 단계를 확인하세요. "
                    "GitHub의 data/zones.csv 를 고치면 반영됩니다.")
-        zones = scoring.load_zones()
-        st.dataframe(zones[["구역명", "단계", "동", "유형", "기준일", "출처", "메모", "구"]], width="stretch", hide_index=True,
-                     column_config={"출처": st.column_config.LinkColumn("출처", display_text="보기", width="small"),
-                                    "구역명": st.column_config.TextColumn(width="small"),
-                                    "동": st.column_config.TextColumn(width="small"),
-                                    "기준일": st.column_config.TextColumn(width="small")})
+        zlist = ranked[ranked["종류"] == ZK]
+        if st.session_state.gu:
+            zlist = zlist[zlist["구"] == st.session_state.gu]
+        if zlist.empty:
+            st.info("이 지역에 등록된 정비구역이 없거나, 필터의 '매물 종류'에서 정비구역이 빠져 있어요.")
+        for j, z in enumerate(zlist.sort_values("정비점수", ascending=False).to_dict("records")):
+            with st.container(border=True):
+                a, b = st.columns([4, 1])
+                a.markdown(f"**🏗️ {z['이름']}** <span class='chip'>{z['구']} {z['동']}</span>"
+                           f"<span class='chip'>{z['유형']}</span>", unsafe_allow_html=True)
+                src = f" · [출처]({z['출처']})" if z["출처"] else ""
+                a.caption(f"{z['정비단계']} · 기준 {z['기준일']}{src}" + (f" · {z['메모']}" if z["메모"] else ""))
+                if b.button("지도", key=f"zgo_{j}", width="stretch"):
+                    go_to(z["id"])
+                    st.rerun()
 
 st.caption("참고용 정보입니다. 정비사업 단계와 규제(토지거래허가 등)는 반드시 따로 확인하세요.")
