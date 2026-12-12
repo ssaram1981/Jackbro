@@ -39,9 +39,9 @@ view_pref = st.query_params.get("view", "auto")
 if view_pref not in VIEW_LABELS:
     view_pref = "auto"
 IS_DESKTOP = (view_pref == "desktop") or (view_pref == "auto" and not detect_mobile())
-MAP_H = 720 if IS_DESKTOP else 560
+MAP_H = 680 if IS_DESKTOP else 560
 
-PAD = "1rem 1.6rem 2rem 1.6rem" if IS_DESKTOP else "0.6rem 0.8rem 2rem 0.8rem"
+PAD = "3.6rem 1.6rem 1rem 1.6rem" if IS_DESKTOP else "0.6rem 0.8rem 2rem 0.8rem"
 MAXW = "1800px" if IS_DESKTOP else "1100px"
 HEADER = "" if IS_DESKTOP else 'header[data-testid="stHeader"]{height:0; background:transparent}'
 st.markdown("""<style>
@@ -154,12 +154,13 @@ def score_color(s):
     return GREEN if s >= 60 else BLUE if s >= 40 else GRAY
 
 
-def bubble(top_line, sub_line, color, selected=False):
+def bubble(top_line, sub_line, color, selected=False, compact=False):
     bg = INK if selected else color
-    sub = f'<div style="font-size:10px;font-weight:500;opacity:.92;margin-top:1px">{sub_line}</div>' if sub_line else ""
+    pad, fs, sfs = ("2px 6px 3px", 11, 9.5) if compact else ("3px 8px 4px", 12, 10)
+    sub = f'<div style="font-size:{sfs}px;font-weight:500;opacity:.92;margin-top:1px">{sub_line}</div>' if sub_line else ""
     return (f'<div style="position:absolute;transform:translate(-50%,-100%);text-align:center">'
-            f'<div style="background:{bg};color:#fff;border-radius:9px;padding:3px 8px 4px;'
-            f'font:700 12px/1.2 -apple-system,sans-serif;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.28)">'
+            f'<div style="background:{bg};color:#fff;border-radius:8px;padding:{pad};'
+            f'font:700 {fs}px/1.2 -apple-system,sans-serif;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.28)">'
             f'{top_line}{sub}</div>'
             f'<div style="width:0;height:0;margin:0 auto;border-left:5px solid transparent;'
             f'border-right:5px solid transparent;border-top:6px solid {bg}"></div></div>')
@@ -170,13 +171,13 @@ ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services"
 
 def new_map(lat, lng, zoom):
     if basemap == "위성":
-        m = folium.Map(location=[lat, lng], zoom_start=zoom, tiles=None, zoom_control=False)
+        m = folium.Map(location=[lat, lng], zoom_start=zoom, tiles=None, zoom_control=False, zoom_snap=0.25)
         folium.TileLayer(f"{ESRI}/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}", attr="Esri, Maxar, Earthstar Geographics",
                          max_zoom=19).add_to(m)
         folium.TileLayer(f"{ESRI}/Reference/World_Boundaries_and_Places/MapServer/tile/{{z}}/{{y}}/{{x}}",
                          attr="Esri", overlay=True, max_zoom=19).add_to(m)
         return m
-    return folium.Map(location=[lat, lng], zoom_start=zoom, tiles="OpenStreetMap", zoom_control=False)
+    return folium.Map(location=[lat, lng], zoom_start=zoom, tiles="OpenStreetMap", zoom_control=False, zoom_snap=0.25)
 
 
 def region_map(df, by, pos, zoom):
@@ -187,8 +188,13 @@ def region_map(df, by, pos, zoom):
     m = new_map(agg["위도"].mean(), agg["경도"].mean(), zoom)
     for r in agg.itertuples():
         name = getattr(r, by[-1])
-        html = bubble(name, f"평당 {pyeong(r.평당)} · {r.n}곳", score_color(r.best))
+        # 서울 전체에서는 말풍선이 겹치지 않게 짧게: 구 이름 + 평당가만
+        sub = pyeong(r.평당) if len(by) == 1 else f"{pyeong(r.평당)} · {r.n}곳"
+        html = bubble(name, sub, score_color(r.best), compact=True)
         folium.Marker([r.위도, r.경도], icon=folium.DivIcon(html=html, icon_size=(0, 0)), tooltip=f"R|{name}").add_to(m)
+    # 지도 칸 크기에 맞춰 모든 말풍선이 보이도록 확대 (위쪽은 말풍선 높이만큼 여유)
+    m.fit_bounds([[agg["위도"].min(), agg["경도"].min()], [agg["위도"].max(), agg["경도"].max()]],
+                 padding_top_left=(30, 50), padding_bottom_right=(30, 10))
     return m
 
 
@@ -243,7 +249,7 @@ with left:
             st.rerun()
 
 # ---------------- 선택한 단지 정보 카드 ----------------
-with right:
+with right if not IS_DESKTOP else right.container(height=MAP_H + 40, border=False):
     sel = ranked[ranked["id"] == st.session_state.pick]
     if len(sel):
         r = sel.iloc[0]
@@ -310,7 +316,10 @@ with right:
         st.caption("뉴스·고시 기준 정비구역 목록 (현재 마포구만). 기준일이 오래된 곳은 최신 단계를 확인하세요. "
                    "GitHub의 data/zones.csv 를 고치면 반영됩니다.")
         zones = scoring.load_zones()
-        st.dataframe(zones[["구", "구역명", "유형", "동", "단계", "기준일", "메모", "출처"]], width="stretch", hide_index=True,
-                     column_config={"출처": st.column_config.LinkColumn("출처")})
+        st.dataframe(zones[["구역명", "단계", "동", "유형", "기준일", "출처", "메모", "구"]], width="stretch", hide_index=True,
+                     column_config={"출처": st.column_config.LinkColumn("출처", display_text="보기", width="small"),
+                                    "구역명": st.column_config.TextColumn(width="small"),
+                                    "동": st.column_config.TextColumn(width="small"),
+                                    "기준일": st.column_config.TextColumn(width="small")})
 
 st.caption("참고용 정보입니다. 정비사업 단계와 규제(토지거래허가 등)는 반드시 따로 확인하세요.")
