@@ -93,8 +93,11 @@ def load_prospects(_t):
 
 
 def naver_land(q):
-    """네이버 부동산 검색 결과 (매물·호가는 네이버에서 직접 확인)."""
-    return "https://m.land.naver.com/search/result/" + quote(q)
+    """네이버 검색의 부동산 매물 결과 (매물·호가는 네이버에서 직접 확인).
+
+    예전 m.land.naver.com/search/result 주소는 네이버 부동산 개편 뒤 열리지 않아서
+    항상 열리는 네이버 통합검색(부동산 매물 영역)으로 연결합니다."""
+    return "https://m.search.naver.com/search.naver?query=" + quote(f"{q} 매물")
 
 
 if not os.path.exists(TRADES):
@@ -435,12 +438,21 @@ with left:
     if fmap is None:
         st.info("이 조건에 맞는 곳이 없거나 아직 위치 정보가 없어요. 필터를 바꿔 보세요.")
     else:
-        out = st_folium(fmap, height=MAP_H, width=None, key=f"map_{level}_{st.session_state.gu}_{st.session_state.dong}_{basemap}",
+        # 위치가 바뀔 때마다 지도를 새로 만들어, 예전 클릭이 남아 있지 않게 합니다 (같은 곳을 다시 눌러도 동작)
+        loc = (st.session_state.gu, st.session_state.dong)
+        if st.session_state.get("last_loc") != loc:
+            st.session_state.last_loc = loc
+            st.session_state.nav_n = st.session_state.get("nav_n", 0) + 1
+        map_key = f"map_{level}_{loc[0]}_{loc[1]}_{basemap}_{st.session_state.nav_n}"
+        out = st_folium(fmap, height=MAP_H, width=None, key=map_key,
                         returned_objects=["last_object_clicked_tooltip"])
         st.caption(f"{hint} · 초록 60점↑ 파랑 40점↑ · 주황 🏗️ 정비구역")
+        # 지도마다 마지막으로 처리한 클릭을 따로 기억합니다. 돌아가기로 예전 지도가 다시 열릴 때
+        # 그 지도에 남아 있던 예전 클릭 때문에 다시 안으로 들어가 버리는 문제를 막습니다.
+        tips = st.session_state.setdefault("map_tips", {})
         tip = (out or {}).get("last_object_clicked_tooltip")
-        if tip and tip != st.session_state.last_tip:
-            st.session_state.last_tip = tip
+        if tip and tip != tips.get(map_key):
+            tips[map_key] = tip
             kind, val = tip.split("|", 1)
             if kind == "R" and level == "seoul":
                 st.session_state.gu = val
