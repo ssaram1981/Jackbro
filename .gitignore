@@ -1,0 +1,5 @@
+# 인증키가 들어있는 파일은 절대 GitHub에 올리지 않습니다
+.env
+data/*.db
+__pycache__/
+.venv/
