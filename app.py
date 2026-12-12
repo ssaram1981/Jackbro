@@ -4,6 +4,7 @@
 데이터(data/*.parquet, *.csv)는 GitHub Actions가 매일 자동으로 갱신합니다.
 """
 import os
+from urllib.parse import quote
 
 import folium
 import pandas as pd
@@ -75,6 +76,7 @@ with top[3].popover("필터", width="stretch"):
     budget = st.slider("예산 상한 (억 원)", 3, 50, 15)
     min_age = st.slider("최소 연식 (년)", 0, 50, 25)
     show = st.radio("말풍선 표시", ["평당가", "거래가"], horizontal=True)
+    basemap = st.radio("지도 종류", ["일반", "위성"], horizontal=True)
 with top[4].popover("점수", width="stretch"):
     st.caption("투자점수 비중 (중요할수록 크게)")
     weights = {"정비": st.slider("정비사업 단계", 0, 10, 5), "연식": st.slider("연식(노후도)", 0, 10, 2),
@@ -120,13 +122,26 @@ def bubble(top_line, sub_line, color, selected=False):
             f'border-right:5px solid transparent;border-top:6px solid {bg}"></div></div>')
 
 
+ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services"
+
+
+def new_map(lat, lng, zoom):
+    if basemap == "위성":
+        m = folium.Map(location=[lat, lng], zoom_start=zoom, tiles=None, zoom_control=False)
+        folium.TileLayer(f"{ESRI}/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}", attr="Esri, Maxar, Earthstar Geographics",
+                         max_zoom=19).add_to(m)
+        folium.TileLayer(f"{ESRI}/Reference/World_Boundaries_and_Places/MapServer/tile/{{z}}/{{y}}/{{x}}",
+                         attr="Esri", overlay=True, max_zoom=19).add_to(m)
+        return m
+    return folium.Map(location=[lat, lng], zoom_start=zoom, tiles="OpenStreetMap", zoom_control=False)
+
+
 def region_map(df, by, pos, zoom):
     agg = (df.groupby(by).agg(n=("id", "size"), 평당=("평당가_만원", "median"), best=("투자점수", "max"))
              .reset_index().merge(pos, on=by, how="inner"))
     if agg.empty:
         return None
-    m = folium.Map(location=[agg["위도"].mean(), agg["경도"].mean()], zoom_start=zoom, tiles="OpenStreetMap",
-                   zoom_control=False)
+    m = new_map(agg["위도"].mean(), agg["경도"].mean(), zoom)
     for r in agg.itertuples():
         name = getattr(r, by[-1])
         html = bubble(name, f"평당 {pyeong(r.평당)} · {r.n}곳", score_color(r.best))
@@ -146,8 +161,7 @@ else:
     pts = scope.dropna(subset=["위도"]).head(400)
     fmap = None
     if len(pts):
-        fmap = folium.Map(location=[pts["위도"].mean(), pts["경도"].mean()], zoom_start=16, tiles="OpenStreetMap",
-                          zoom_control=False)
+        fmap = new_map(pts["위도"].mean(), pts["경도"].mean(), 16)
         for r in pts.itertuples():
             val = pyeong(r.평당가_만원) if show == "평당가" else won(r.최근가_만원)
             html = bubble(val, f"{(r.이름 or '')[:7]} · {r.투자점수:.0f}점", score_color(r.투자점수),
@@ -167,7 +181,7 @@ else:
 if fmap is None:
     st.info("이 조건에 맞는 곳이 없거나 아직 위치 정보가 없어요. 필터를 바꿔 보세요.")
 else:
-    out = st_folium(fmap, height=560, width=None, key=f"map_{level}_{st.session_state.gu}_{st.session_state.dong}",
+    out = st_folium(fmap, height=560, width=None, key=f"map_{level}_{st.session_state.gu}_{st.session_state.dong}_{basemap}",
                     returned_objects=["last_object_clicked_tooltip"])
     st.caption(f"{hint} · 초록 60점↑ 파랑 40점↑")
     tip = (out or {}).get("last_object_clicked_tooltip")
@@ -201,6 +215,14 @@ if len(sel):
         m3.metric("동 6개월 변화", f"{r['동_상승률'] * 100:+.1f}%" if pd.notna(r["동_상승률"]) else "-")
         if r["정비구역"]:
             st.markdown(f"🏗️ **{r['정비구역']}** · {r['정비단계']}")
+        l1, l2 = st.columns(2)
+        if pd.notna(r["위도"]):
+            ll = f"{r['위도']:.6f},{r['경도']:.6f}"
+            l1.link_button("🛣️ 로드뷰로 실물 보기", f"https://map.kakao.com/link/roadview/{ll}", width="stretch")
+            l2.link_button("🗺️ 카카오맵에서 보기", f"https://map.kakao.com/link/map/{quote(name_of(r))},{ll}", width="stretch")
+        else:
+            l1.link_button("🗺️ 카카오맵에서 찾기", "https://map.kakao.com/?q=" + quote(f"서울 {r['구']} {r['동']} {name_of(r)}"),
+                           width="stretch")
         h = scoring.prepare(trades[(trades["구"] == r["구"]) & (trades["동"] == r["동"]) & (trades["종류"] == r["종류"])])
         h = h[(h["이름"] == r["이름"]) & (h["지번"] == r["지번"])].copy()
         h["거래가(억)"] = h["거래금액_만원"] / 10000
