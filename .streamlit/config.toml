@@ -1,0 +1,7 @@
+# 앱 색상 (우리 앱만의 남색 계열)
+[theme]
+base = "light"
+primaryColor = "#3b5bdb"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f3f5f9"
+textColor = "#1f2430"
