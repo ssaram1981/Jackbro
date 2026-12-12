@@ -23,8 +23,6 @@ st.set_page_config(page_title="서울 투자 후보 지도", layout="wide")
 st.markdown("""<style>
 .block-container{padding:0.6rem 0.8rem 2rem 0.8rem; max-width:1100px}
 header[data-testid="stHeader"]{height:0; background:transparent}
-div[data-testid="stHorizontalBlock"]{gap:0.35rem; flex-wrap:nowrap}
-div[data-testid="stHorizontalBlock"] button{padding:0.15rem 0.55rem; min-height:2rem; font-size:0.85rem}
 .card-title{font-size:1.05rem;font-weight:700;margin:0}
 .chip{display:inline-block;background:#f1f3f6;border-radius:999px;padding:2px 9px;margin:2px 3px 2px 0;font-size:0.8rem}
 .big{font-size:1.35rem;font-weight:800}
@@ -60,25 +58,30 @@ regions = geo.load_regions().fillna({"동": ""})
 for k in ("gu", "dong", "pick", "last_tip"):
     st.session_state.setdefault(k, None)
 
-# ---------------- 위쪽 줄: 위치 이동 + 필터 ----------------
-top = st.columns([1, 1.2, 1.2, 1, 1])
-if top[0].button("서울", type="primary" if not st.session_state.gu else "secondary", width="stretch"):
-    st.session_state.gu = st.session_state.dong = None
-    st.rerun()
-if st.session_state.gu and top[1].button(st.session_state.gu, width="stretch",
-                                         type="primary" if not st.session_state.dong else "secondary"):
+# ---------------- 위치 선택 (서울 > 구 > 동) ----------------
+ALL_GU, ALL_DONG = "서울 전체", "동 전체"
+gus = [ALL_GU] + sorted(summary["구"].unique())
+c_gu, c_dong = st.columns(2)
+gu_pick = c_gu.selectbox("구", gus, index=gus.index(st.session_state.gu) if st.session_state.gu in gus else 0)
+if (gu_pick if gu_pick != ALL_GU else None) != st.session_state.gu:
+    st.session_state.gu = gu_pick if gu_pick != ALL_GU else None
     st.session_state.dong = None
     st.rerun()
-if st.session_state.dong:
-    top[2].button(st.session_state.dong, type="primary", disabled=True, width="stretch")
-with top[3].popover("필터", width="stretch"):
+dongs = [ALL_DONG] + (sorted(summary.loc[summary["구"] == st.session_state.gu, "동"].unique()) if st.session_state.gu else [])
+dong_pick = c_dong.selectbox("동", dongs, disabled=not st.session_state.gu,
+                             index=dongs.index(st.session_state.dong) if st.session_state.dong in dongs else 0)
+if st.session_state.gu and (dong_pick if dong_pick != ALL_DONG else None) != st.session_state.dong:
+    st.session_state.dong = dong_pick if dong_pick != ALL_DONG else None
+    st.rerun()
+
+with st.expander("🔍 필터 · 점수 기준"):
     kinds = st.multiselect("매물 종류", sorted(summary["종류"].unique()), default=sorted(summary["종류"].unique()))
     budget = st.slider("예산 상한 (억 원)", 3, 50, 15)
     min_age = st.slider("최소 연식 (년)", 0, 50, 25)
-    show = st.radio("말풍선 표시", ["평당가", "거래가"], horizontal=True)
-    basemap = st.radio("지도 종류", ["일반", "위성"], horizontal=True)
-with top[4].popover("점수", width="stretch"):
-    st.caption("투자점수 비중 (중요할수록 크게)")
+    f1, f2 = st.columns(2)
+    show = f1.radio("말풍선 표시", ["평당가", "거래가"], horizontal=True)
+    basemap = f2.radio("지도 종류", ["일반", "위성"], horizontal=True)
+    st.markdown("**투자점수 비중** (중요할수록 크게)")
     weights = {"정비": st.slider("정비사업 단계", 0, 10, 5), "연식": st.slider("연식(노후도)", 0, 10, 2),
                "저평가": st.slider("주변 대비 저평가", 0, 10, 2), "가격흐름": st.slider("최근 가격 흐름", 0, 10, 1)}
 
