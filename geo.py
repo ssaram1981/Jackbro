@@ -58,8 +58,8 @@ def locate_places(key, places, known, limit=None, log=print):
         pos = _search(key, URL_ADDR, r.주소) if r.지번 else None
         if pos is None and r.이름:
             pos = _search(key, URL_KEYWORD, f"서울 {r.구} {r.동} {r.이름}")
-        if pos:
-            new.append({"주소": r.주소, "위도": pos[0], "경도": pos[1]})
+        # 못 찾은 곳도 빈 좌표로 기록해서 다음에 다시 묻지 않습니다
+        new.append({"주소": r.주소, "위도": pos[0] if pos else None, "경도": pos[1] if pos else None})
         if i % 200 == 0:
             log(f"단지 위치 {i}/{len(todo)}")
         time.sleep(0.03)
@@ -90,9 +90,15 @@ def main():
     # 아파트는 미리 모두 찾아 둡니다 (빌라·단독은 앱에서 동을 고를 때 찾음)
     apts = trades[trades["종류"] == "아파트"][["구", "동", "지번", "이름"]]
     known = load_geo()
-    new = locate_places(key, apts, known)
-    pd.concat([known, new], ignore_index=True).to_csv(GEO_PATH, index=False)
-    print(f"단지 좌표 새로 {len(new)}곳 (전체 {len(known) + len(new)})")
+    total = 0
+    while True:  # 500곳씩 찾고 바로 저장 (중간에 멈춰도 남도록)
+        new = locate_places(key, apts, known, limit=500)
+        if new.empty:
+            break
+        known = pd.concat([known, new], ignore_index=True)
+        known.to_csv(GEO_PATH, index=False)
+        total += len(new)
+        print(f"단지 좌표 새로 {total}곳 (전체 {len(known)})", flush=True)
 
 
 if __name__ == "__main__":

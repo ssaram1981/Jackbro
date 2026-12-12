@@ -11,24 +11,34 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install requests pandas python-dotenv pyarrow
-      - name: 실거래가 받기
+      - name: 실거래가 받기 (구마다 받고 바로 저장)
+        timeout-minutes: 300
         env:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
-        run: python collect.py
-      - name: 위치 찾기
-        env:
-          KAKAO_REST_KEY: ${{ secrets.KAKAO_REST_KEY }}
-        run: python geo.py
-      - name: 저장
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
+          for gu in $(python -c "import collect; print(' '.join(collect.GU))"); do
+            python -u collect.py --gu "$gu" || echo "$gu 실패"
+            git add data/
+            git diff --cached --quiet || (git commit -q -m "실거래가 업데이트 $gu $(date +%F)" && git pull -q --rebase && git push -q)
+          done
+      - name: 위치 찾기
+        if: always() && hashFiles('data/trades.parquet') != ''
+        timeout-minutes: 60
+        continue-on-error: true
+        env:
+          KAKAO_REST_KEY: ${{ secrets.KAKAO_REST_KEY }}
+        run: python -u geo.py
+      - name: 위치 저장
+        if: always()
+        run: |
           git add data/
-          git diff --cached --quiet || (git commit -m "데이터 업데이트 $(date +%F)" && git push)
+          git diff --cached --quiet || (git commit -m "위치 업데이트 $(date +%F)" && git pull --rebase && git push)

@@ -58,7 +58,7 @@ def fetch(kind, lawd, ymd, key):
             try:
                 r = requests.get(f"{BASE}/{APIS[kind]}",
                                  params={"serviceKey": key, "LAWD_CD": lawd, "DEAL_YMD": ymd,
-                                         "pageNo": page, "numOfRows": 1000}, timeout=30)
+                                         "pageNo": page, "numOfRows": 1000}, timeout=15)
                 r.raise_for_status()
                 items, total = parse_items(r.text)
                 break
@@ -135,21 +135,26 @@ def main():
     if not key or "여기에" in key:
         raise SystemExit("DATA_GO_KR_KEY 가 없습니다 (.env 또는 GitHub Secrets).")
 
-    old = pd.read_parquet(TRADES_PATH) if os.path.exists(TRADES_PATH) else None
-    months = args.months or (3 if old is not None else args.keep)
-    new = collect_all(key, months, args.gu)
-
-    if old is not None:
-        # 새로 받은 (구, 기간) 범위의 옛 데이터는 지우고 새 데이터로 교체
-        start = pd.Timestamp(recent_months(months)[-1] + "01")
-        gus = set(new["구"])
-        old = old[~(old["구"].isin(gus) & (old["계약일"] >= start))]
-        new = pd.concat([old, new], ignore_index=True)
+    data = pd.read_parquet(TRADES_PATH) if os.path.exists(TRADES_PATH) else None
     cutoff = pd.Timestamp(recent_months(args.keep)[-1] + "01")
-    new = new[new["계약일"] >= cutoff].sort_values("계약일").reset_index(drop=True)
     os.makedirs(DATA_DIR, exist_ok=True)
-    new.to_parquet(TRADES_PATH, index=False)
-    print(f"저장: {len(new)}건 → {TRADES_PATH}")
+    # 구 하나를 받을 때마다 바로 저장 (중간에 멈춰도 받은 만큼은 남도록)
+    for gu in (args.gu or list(GU)):
+        # 처음 받는 구는 전체 기간, 이미 있는 구는 최근 3개월만
+        have = data is not None and (data["구"] == gu).any()
+        months = args.months or (3 if have else args.keep)
+        start = pd.Timestamp(recent_months(months)[-1] + "01")
+        try:
+            new = collect_all(key, months, [gu])
+        except RuntimeError as e:
+            print(f"{gu}: {e}", flush=True)
+            continue
+        if data is not None:
+            data = data[~((data["구"] == gu) & (data["계약일"] >= start))]
+            new = pd.concat([data, new], ignore_index=True)
+        data = new[new["계약일"] >= cutoff].sort_values("계약일").reset_index(drop=True)
+        data.to_parquet(TRADES_PATH, index=False)
+        print(f"저장: {gu} 포함 전체 {len(data)}건", flush=True)
 
 
 if __name__ == "__main__":
