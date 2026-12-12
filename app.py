@@ -47,7 +47,8 @@ view_pref = st.query_params.get("view", "auto")
 if view_pref not in VIEW_LABELS:
     view_pref = "auto"
 IS_DESKTOP = (view_pref == "desktop") or (view_pref == "auto" and not detect_mobile())
-MAP_H = 680 if IS_DESKTOP else 430
+MAP_H = 760 if IS_DESKTOP else 430
+PANEL_H = 430  # 노트북 왼쪽 패널에서 정보·목록이 따로 스크롤되는 높이
 
 PAD = "3.6rem 1.6rem 1rem 1.6rem" if IS_DESKTOP else "0.6rem 0.8rem 2rem 0.8rem"
 MAXW = "1800px" if IS_DESKTOP else "1100px"
@@ -59,8 +60,31 @@ st.markdown("""<style>
 .block-container{padding:%s; max-width:%s}
 %s
 .card-title{font-size:1.05rem;font-weight:700;margin:0}
-.chip{display:inline-block;background:#f1f3f6;border-radius:999px;padding:2px 9px;margin:2px 3px 2px 0;font-size:0.8rem}
+.chip{display:inline-block;background:#eef1f7;color:#3a4256;border-radius:999px;padding:2px 9px;margin:2px 3px 2px 0;font-size:0.8rem}
 .big{font-size:1.35rem;font-weight:800}
+/* 지도 앱 스타일: 위쪽 검색·필터 바, 둥근 카드, 아래에서 올라오는 정보 패널 */
+.st-key-topbar{background:#fff;border-radius:14px;padding:8px 10px 2px;box-shadow:0 2px 10px rgba(31,36,48,.08);margin-bottom:6px}
+.st-key-topbar [data-testid="stTextInput"] input{border-radius:999px;padding-left:14px;background:#f3f5f9}
+.brand{font-weight:800;font-size:1.1rem;color:#1f2430;margin:2px 0 6px}
+.brand span{color:#3b5bdb}
+div[data-testid="stVerticalBlockBorderWrapper"]{border-radius:14px}
+.st-key-sheet{background:#fff;border-radius:20px 20px 12px 12px;box-shadow:0 -6px 18px rgba(31,36,48,.14);
+  padding:6px 4px 4px;position:relative;z-index:5}
+.st-key-sheet:before{content:"";display:block;width:42px;height:5px;border-radius:3px;background:#d5dae3;margin:2px auto 6px}
+.st-key-results button{justify-content:flex-start;text-align:left}
+/* 위쪽 바를 한 화면에 짧게: 구·동은 한 줄, 칩은 옆으로 밀어서 보기 */
+.st-key-topbar [data-testid="stHorizontalBlock"]{flex-wrap:nowrap;gap:.5rem}
+.st-key-topbar [data-testid="stHorizontalBlock"] > div{min-width:0}
+.st-key-topbar [data-testid="stElementContainer"]:has([data-testid="stButtonGroup"]){width:100%%!important;max-width:100%%}
+.st-key-topbar [data-testid="stButtonGroup"]{width:100%%}
+.st-key-topbar [data-testid="stButtonGroup"] > div:last-child{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;max-width:100%%}
+/* 휴대폰 정보 패널: 숫자 3칸을 한 줄로, 글자 크기 줄이기 */
+.st-key-sheet [data-testid="stHorizontalBlock"]{flex-wrap:nowrap;gap:.5rem}
+.st-key-sheet [data-testid="stHorizontalBlock"] > div{min-width:0}
+.st-key-sheet [data-testid="stMetricValue"]{font-size:1.25rem}
+.st-key-sheet [data-testid="stMetricLabel"] p{font-size:.78rem}
+.st-key-topbar [data-testid="stButtonGroup"] button{flex:0 0 auto;padding:2px 12px;min-height:30px}
+.st-key-topbar [data-testid="stElementContainer"]{margin-bottom:-6px}
 </style>""" % (PAD, MAXW, HEADER), unsafe_allow_html=True)
 
 
@@ -133,49 +157,109 @@ regions = geo.load_regions().fillna({"동": ""})
 for k in ("gu", "dong", "pick", "last_tip"):
     st.session_state.setdefault(k, None)
 
-# ---------------- 위치 선택 (서울 > 구 > 동) ----------------
-ALL_GU, ALL_DONG = "서울 전체", "동 전체"
-gus = [ALL_GU] + sorted(summary["구"].unique())
-ctrl = st.sidebar if IS_DESKTOP else st.container()
-if IS_DESKTOP:
-    ctrl.markdown("### 🏙️ 서울 투자 후보")
-c_gu, c_dong = (ctrl, ctrl) if IS_DESKTOP else ctrl.columns(2)
-gu_pick = c_gu.selectbox("구", gus, index=gus.index(st.session_state.gu) if st.session_state.gu in gus else 0)
-if (gu_pick if gu_pick != ALL_GU else None) != st.session_state.gu:
-    st.session_state.gu = gu_pick if gu_pick != ALL_GU else None
-    st.session_state.dong = None
-    st.rerun()
-dongs = [ALL_DONG] + (sorted(summary.loc[summary["구"] == st.session_state.gu, "동"].unique()) if st.session_state.gu else [])
-dong_pick = c_dong.selectbox("동", dongs, disabled=not st.session_state.gu,
-                             index=dongs.index(st.session_state.dong) if st.session_state.dong in dongs else 0)
-if st.session_state.gu and (dong_pick if dong_pick != ALL_DONG else None) != st.session_state.dong:
-    st.session_state.dong = dong_pick if dong_pick != ALL_DONG else None
-    st.rerun()
+def name_of(r):
+    return r["이름"] or f"{r['동']} {r['지번']}"
 
-with (st.sidebar if IS_DESKTOP else st.expander("🔍 필터 · 점수 기준")):
-    if IS_DESKTOP:
-        st.markdown("#### 🔍 필터 · 점수 기준")
-    kinds = st.multiselect("매물 종류", sorted(summary["종류"].unique()), default=sorted(summary["종류"].unique()))
-    budget = st.slider("예산 상한 (억 원)", 3, 50, 15)
-    min_age = st.slider("최소 연식 (년)", 0, 50, 25)
-    zone_any = st.checkbox("정비구역 안 단지는 예산·연식과 상관없이 포함", value=True)
-    f1, f2 = st.columns(2)
-    show = f1.radio("말풍선 표시", ["평당가", "거래가"], horizontal=True)
-    basemap = f2.radio("지도 종류", ["일반", "위성"], horizontal=True)
-    st.markdown("**투자점수 비중** (중요할수록 크게)")
-    weights = {"정비": st.slider("정비사업 단계", 0, 10, 5), "연식": st.slider("연식(노후도)", 0, 10, 2),
-               "저평가": st.slider("주변 대비 저평가", 0, 10, 2), "가격흐름": st.slider("최근 가격 흐름", 0, 10, 1)}
-    st.markdown("**화면 모드**")
-    view_keys = list(VIEW_LABELS)
-    view_new = st.radio("화면 모드", view_keys, index=view_keys.index(view_pref), format_func=VIEW_LABELS.get,
-                        horizontal=True, label_visibility="collapsed",
-                        help="자동: 휴대폰은 모바일 화면, 노트북·태블릿은 지도와 목록을 나란히 보는 넓은 화면")
-    if view_new != view_pref:
-        if view_new == "auto":
-            st.query_params.pop("view", None)
-        else:
-            st.query_params["view"] = view_new
-        st.rerun()
+
+def won(v):
+    return f"{v / 10000:.1f}억" if v >= 10000 else f"{v:,.0f}만"
+
+
+def pyeong(v):
+    return f"{v / 10000:.2f}억" if v >= 10000 else f"{v:,.0f}만"
+
+
+def score_color(s):
+    return GREEN if s >= 60 else BLUE if s >= 40 else GRAY
+
+
+# ---------------- 화면 나누기 ----------------
+# 노트북: 왼쪽 패널(검색·필터·정보·목록) + 오른쪽 큰 지도 / 휴대폰: 위 검색·필터 → 지도 → 아래 정보 패널
+if IS_DESKTOP:
+    right, left = st.columns([2, 3], gap="medium")
+
+# ---------------- 위쪽 바: 검색 · 구/동 · 필터 칩 ----------------
+ALL_GU, ALL_DONG = "서울 전체", "동 전체"
+PRICE_CHIPS = {"~10억": 10, "~15억": 15, "~20억": 20, "~30억": 30, "가격 전체": 200}
+AGE_CHIPS = {"연식 전체": 0, "10년↑": 10, "20년↑": 20, "25년↑": 25, "30년↑": 30}
+
+
+def clear_search():
+    st.session_state.q = ""
+
+
+def pick_search(gu, dong, item_id):
+    st.session_state.gu, st.session_state.dong, st.session_state.pick = gu, dong, item_id
+    st.session_state.q = ""
+
+
+with (right if IS_DESKTOP else st.container()):
+    with st.container(key="topbar"):
+        st.markdown('<div class="brand">🏙️ 서울 <span>투자지도</span></div>', unsafe_allow_html=True)
+        q = st.text_input("검색", placeholder="🔍 단지·동 이름으로 검색 (예: 성산시영, 공덕동)", key="q",
+                          label_visibility="collapsed").strip()
+        if q:
+            dong_hits = summary[summary["동"].str.contains(q, regex=False)][["구", "동"]].drop_duplicates().head(4)
+            apt_hits = summary[summary["이름"].str.contains(q, regex=False)].sort_values("거래수", ascending=False).head(6)
+            with st.container(key="results"):
+                if dong_hits.empty and apt_hits.empty:
+                    st.caption("검색 결과가 없어요.")
+                for d in dong_hits.itertuples():
+                    st.button(f"📍 {d.구} {d.동}", key=f"sd_{d.구}_{d.동}", width="stretch",
+                              on_click=pick_search, args=(d.구, d.동, None))
+                for a in apt_hits.to_dict("records"):
+                    aid = "|".join([a["종류"], a["구"], a["동"], a["이름"], a["지번"]])
+                    price = won(a["최근가_만원"]) if pd.notna(a["최근가_만원"]) else a.get("정비단계", "")
+                    st.button(f"{'🏗️' if a['종류'] == ZK else '🏢'} {a['이름']} · {a['구']} {a['동']} · {price}",
+                              key=f"sa_{aid}", width="stretch", on_click=pick_search, args=(a["구"], a["동"], aid))
+                st.button("✕ 검색 닫기", key="q_close", on_click=clear_search)
+
+        gus = [ALL_GU] + sorted(summary["구"].unique())
+        c_gu, c_dong = st.columns(2)
+        gu_pick = c_gu.selectbox("구", gus, index=gus.index(st.session_state.gu) if st.session_state.gu in gus else 0,
+                                 label_visibility="collapsed")
+        if (gu_pick if gu_pick != ALL_GU else None) != st.session_state.gu:
+            st.session_state.gu = gu_pick if gu_pick != ALL_GU else None
+            st.session_state.dong = st.session_state.pick = None
+            st.rerun()
+        dongs = [ALL_DONG] + (sorted(summary.loc[summary["구"] == st.session_state.gu, "동"].unique())
+                              if st.session_state.gu else [])
+        dong_pick = c_dong.selectbox("동", dongs, disabled=not st.session_state.gu, label_visibility="collapsed",
+                                     index=dongs.index(st.session_state.dong) if st.session_state.dong in dongs else 0)
+        if st.session_state.gu and (dong_pick if dong_pick != ALL_DONG else None) != st.session_state.dong:
+            st.session_state.dong = dong_pick if dong_pick != ALL_DONG else None
+            st.session_state.pick = None
+            st.rerun()
+
+        # 필터 칩 (누르면 바로 바뀜)
+        all_kinds = sorted(summary["종류"].unique())
+        kinds = st.pills("종류", all_kinds, selection_mode="multi", default=all_kinds, key="chip_kind",
+                         label_visibility="collapsed") or all_kinds
+        price_chip = st.pills("가격", list(PRICE_CHIPS), default="~15억", key="chip_price",
+                              label_visibility="collapsed") or "가격 전체"
+        age_chip = st.pills("연식", list(AGE_CHIPS), default="25년↑", key="chip_age",
+                            label_visibility="collapsed") or "연식 전체"
+        budget, min_age = PRICE_CHIPS[price_chip], AGE_CHIPS[age_chip]
+
+        with st.expander("⚙️ 상세 설정 · 점수 기준"):
+            zone_any = st.checkbox("정비구역 안 단지는 예산·연식과 상관없이 포함", value=True)
+            f1, f2 = st.columns(2)
+            show = f1.radio("말풍선 표시", ["평당가", "거래가"], horizontal=True)
+            basemap = f2.radio("지도 종류", ["일반", "위성"], horizontal=True)
+            st.markdown("**투자점수 비중** (중요할수록 크게)")
+            weights = {"정비": st.slider("정비사업 단계", 0, 10, 5), "연식": st.slider("연식(노후도)", 0, 10, 2),
+                       "저평가": st.slider("주변 대비 저평가", 0, 10, 2), "가격흐름": st.slider("최근 가격 흐름", 0, 10, 1)}
+            st.markdown("**화면 모드**")
+            view_keys = list(VIEW_LABELS)
+            view_new = st.radio("화면 모드", view_keys, index=view_keys.index(view_pref), format_func=VIEW_LABELS.get,
+                                horizontal=True, label_visibility="collapsed",
+                                help="자동: 휴대폰은 모바일 화면, 노트북·태블릿은 목록과 지도를 나란히 보는 넓은 화면")
+            if view_new != view_pref:
+                if view_new == "auto":
+                    st.query_params.pop("view", None)
+                else:
+                    st.query_params["view"] = view_new
+                st.rerun()
 
 in_zone = summary["정비구역"] != ""
 fits = (summary["최근가_만원"] <= budget * 10000) & (summary["연식"] >= min_age)
@@ -202,22 +286,6 @@ if st.session_state.gu:
     scope = scope[scope["구"] == st.session_state.gu]
 if st.session_state.dong:
     scope = scope[scope["동"] == st.session_state.dong]
-
-
-def name_of(r):
-    return r["이름"] or f"{r['동']} {r['지번']}"
-
-
-def won(v):
-    return f"{v / 10000:.1f}억" if v >= 10000 else f"{v:,.0f}만"
-
-
-def pyeong(v):
-    return f"{v / 10000:.2f}억" if v >= 10000 else f"{v:,.0f}만"
-
-
-def score_color(s):
-    return GREEN if s >= 60 else BLUE if s >= 40 else GRAY
 
 
 def bubble(top_line, sub_line, color, selected=False, compact=False):
@@ -410,7 +478,9 @@ def prospect_tab():
                               naver_land(*apt_pos(r["구"], r["동"], r["지번"]), "apt", f"{r['동']} {name_of(r)}"))
 
 
-left, right = st.columns([3, 2], gap="medium") if IS_DESKTOP else (st.container(), st.container())
+
+if not IS_DESKTOP:
+    right = left = st.container()
 
 # ---------------- 지도 ----------------
 with left:
@@ -488,63 +558,66 @@ with left:
             st.rerun()
 
 # ---------------- 선택한 단지 정보 카드 ----------------
-with right if not IS_DESKTOP else right.container(height=MAP_H + 40, border=False):
+with right if not IS_DESKTOP else right.container(height=PANEL_H, border=False):
     sel = ranked[ranked["id"] == st.session_state.pick]
-    if not len(sel) and st.session_state.dong:
-        dong_card(st.session_state.gu, st.session_state.dong)
-    if len(sel) and sel.iloc[0]["종류"] == ZK:
-        zone_card(sel.iloc[0])
-    elif len(sel):
-        r = sel.iloc[0]
-        with st.container(border=True):
-            c1, c2 = st.columns([3, 1])
-            c1.markdown(f'<p class="card-title">{name_of(r)}</p>'
-                        f'<span class="chip">{r["종류"]}</span><span class="chip">{r["구"]} {r["동"]}</span>'
-                        f'<span class="chip">{r["연식"]:.0f}년차</span><span class="chip">거래 {r["거래수"]}건</span>',
-                        unsafe_allow_html=True)
-            c2.markdown(f'<div style="text-align:right"><div style="font-size:.75rem;color:{GRAY}">투자점수</div>'
-                        f'<div class="big" style="color:{score_color(r["투자점수"])}">{r["투자점수"]:.0f}</div></div>',
-                        unsafe_allow_html=True)
-            m1, m2, m3 = st.columns(3)
-            m1.metric("최근 거래가", won(r["최근가_만원"]), f"{r['최근거래일']:%Y.%m}", delta_color="off")
-            m2.metric("평당가", pyeong(r["평당가_만원"]))
-            m3.metric("동 6개월 변화", f"{r['동_상승률'] * 100:+.1f}%" if pd.notna(r["동_상승률"]) else "-")
-            if r["정비구역"]:
-                st.markdown(f"🏗️ **{r['정비구역']}** · {r['정비단계']}")
-            else:
-                ap = apt_pros[(apt_pros["구"] == r["구"]) & (apt_pros["동"] == r["동"]) & (apt_pros["이름"] == r["이름"])
-                              & (apt_pros["지번"] == r["지번"])]
-                if len(ap):
-                    st.markdown(f"🔎 **재건축 가능성 {ap.iloc[0]['가능성점수']:.0f}점** · {ap.iloc[0]['이유']}")
-            st.link_button("🏷️ 네이버 부동산에서 매물·호가 보기",
-                           naver_land(r["위도"], r["경도"], "apt" if r["종류"] == "아파트" else "villa",
-                                      f"{r['동']} {name_of(r)}"), width="stretch")
-            l1, l2 = st.columns(2)
-            if pd.notna(r["위도"]):
-                ll = f"{r['위도']:.6f},{r['경도']:.6f}"
-                l1.link_button("🛣️ 로드뷰로 실물 보기", f"https://map.kakao.com/link/roadview/{ll}", width="stretch")
-                l2.link_button("🗺️ 카카오맵에서 보기", f"https://map.kakao.com/link/map/{quote(name_of(r))},{ll}", width="stretch")
-            else:
-                l1.link_button("🗺️ 카카오맵에서 찾기", "https://map.kakao.com/?q=" + quote(f"서울 {r['구']} {r['동']} {name_of(r)}"),
-                               width="stretch")
-            h = scoring.prepare(trades[(trades["구"] == r["구"]) & (trades["동"] == r["동"]) & (trades["종류"] == r["종류"])])
-            h = h[(h["이름"] == r["이름"]) & (h["지번"] == r["지번"])].copy()
-            h["거래가(억)"] = h["거래금액_만원"] / 10000
-            h["면적"] = h["전용면적"].round(0).astype("Int64").astype(str) + "㎡"
-            t1, t2, t3 = st.tabs(["시세", "점수 근거", "거래 내역"])
-            with t1:
-                fig = px.scatter(h, x="계약일", y="거래가(억)", color="면적", height=260)
-                fig.update_layout(margin=dict(l=0, r=0, t=10, b=0), legend=dict(orientation="h", y=-0.25))
-                st.plotly_chart(fig, width="stretch")
-            with t2:
-                parts = pd.DataFrame({"지표": ["정비사업 단계", "연식", "저평가", "가격 흐름"],
-                                      "점수": [r["정비점수"], r["연식점수"], r["저평가점수"], r["가격흐름점수"]]})
-                fig = px.bar(parts, x="점수", y="지표", orientation="h", range_x=[0, 100], height=200)
-                fig.update_layout(margin=dict(l=0, r=0, t=10, b=0))
-                st.plotly_chart(fig, width="stretch")
-            with t3:
-                st.dataframe(h[["계약일", "거래가(억)", "전용면적", "층"]].sort_values("계약일", ascending=False),
-                             width="stretch", hide_index=True, height=220)
+    has_card = bool(len(sel)) or bool(st.session_state.dong)
+    # 휴대폰: 단지·동 정보를 아래에서 올라오는 패널처럼 보여줍니다
+    with (st.container(key="sheet") if has_card and not IS_DESKTOP else st.container()):
+        if not len(sel) and st.session_state.dong:
+            dong_card(st.session_state.gu, st.session_state.dong)
+        if len(sel) and sel.iloc[0]["종류"] == ZK:
+            zone_card(sel.iloc[0])
+        elif len(sel):
+            r = sel.iloc[0]
+            with st.container(border=True):
+                c1, c2 = st.columns([3, 1])
+                c1.markdown(f'<p class="card-title">{name_of(r)}</p>'
+                            f'<span class="chip">{r["종류"]}</span><span class="chip">{r["구"]} {r["동"]}</span>'
+                            f'<span class="chip">{r["연식"]:.0f}년차</span><span class="chip">거래 {r["거래수"]}건</span>',
+                            unsafe_allow_html=True)
+                c2.markdown(f'<div style="text-align:right"><div style="font-size:.75rem;color:{GRAY}">투자점수</div>'
+                            f'<div class="big" style="color:{score_color(r["투자점수"])}">{r["투자점수"]:.0f}</div></div>',
+                            unsafe_allow_html=True)
+                m1, m2, m3 = st.columns(3)
+                m1.metric("최근 거래가", won(r["최근가_만원"]), f"{r['최근거래일']:%Y.%m}", delta_color="off")
+                m2.metric("평당가", pyeong(r["평당가_만원"]))
+                m3.metric("동 6개월 변화", f"{r['동_상승률'] * 100:+.1f}%" if pd.notna(r["동_상승률"]) else "-")
+                if r["정비구역"]:
+                    st.markdown(f"🏗️ **{r['정비구역']}** · {r['정비단계']}")
+                else:
+                    ap = apt_pros[(apt_pros["구"] == r["구"]) & (apt_pros["동"] == r["동"]) & (apt_pros["이름"] == r["이름"])
+                                  & (apt_pros["지번"] == r["지번"])]
+                    if len(ap):
+                        st.markdown(f"🔎 **재건축 가능성 {ap.iloc[0]['가능성점수']:.0f}점** · {ap.iloc[0]['이유']}")
+                st.link_button("🏷️ 네이버 부동산에서 매물·호가 보기",
+                               naver_land(r["위도"], r["경도"], "apt" if r["종류"] == "아파트" else "villa",
+                                          f"{r['동']} {name_of(r)}"), width="stretch")
+                l1, l2 = st.columns(2)
+                if pd.notna(r["위도"]):
+                    ll = f"{r['위도']:.6f},{r['경도']:.6f}"
+                    l1.link_button("🛣️ 로드뷰로 실물 보기", f"https://map.kakao.com/link/roadview/{ll}", width="stretch")
+                    l2.link_button("🗺️ 카카오맵에서 보기", f"https://map.kakao.com/link/map/{quote(name_of(r))},{ll}", width="stretch")
+                else:
+                    l1.link_button("🗺️ 카카오맵에서 찾기", "https://map.kakao.com/?q=" + quote(f"서울 {r['구']} {r['동']} {name_of(r)}"),
+                                   width="stretch")
+                h = scoring.prepare(trades[(trades["구"] == r["구"]) & (trades["동"] == r["동"]) & (trades["종류"] == r["종류"])])
+                h = h[(h["이름"] == r["이름"]) & (h["지번"] == r["지번"])].copy()
+                h["거래가(억)"] = h["거래금액_만원"] / 10000
+                h["면적"] = h["전용면적"].round(0).astype("Int64").astype(str) + "㎡"
+                t1, t2, t3 = st.tabs(["시세", "점수 근거", "거래 내역"])
+                with t1:
+                    fig = px.scatter(h, x="계약일", y="거래가(억)", color="면적", height=260)
+                    fig.update_layout(margin=dict(l=0, r=0, t=10, b=0), legend=dict(orientation="h", y=-0.25))
+                    st.plotly_chart(fig, width="stretch")
+                with t2:
+                    parts = pd.DataFrame({"지표": ["정비사업 단계", "연식", "저평가", "가격 흐름"],
+                                          "점수": [r["정비점수"], r["연식점수"], r["저평가점수"], r["가격흐름점수"]]})
+                    fig = px.bar(parts, x="점수", y="지표", orientation="h", range_x=[0, 100], height=200)
+                    fig.update_layout(margin=dict(l=0, r=0, t=10, b=0))
+                    st.plotly_chart(fig, width="stretch")
+                with t3:
+                    st.dataframe(h[["계약일", "거래가(억)", "전용면적", "층"]].sort_values("계약일", ascending=False),
+                                 width="stretch", hide_index=True, height=220)
 
     # ---------------- 아래: 후보 순위 / 정비구역 ----------------
     tab_rank, tab_pros, tab_zone = st.tabs(["후보 순위", "🔎 잠재 후보지", "정비구역"])
