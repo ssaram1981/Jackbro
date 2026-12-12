@@ -39,11 +39,14 @@ view_pref = st.query_params.get("view", "auto")
 if view_pref not in VIEW_LABELS:
     view_pref = "auto"
 IS_DESKTOP = (view_pref == "desktop") or (view_pref == "auto" and not detect_mobile())
-MAP_H = 680 if IS_DESKTOP else 560
+MAP_H = 680 if IS_DESKTOP else 430
 
 PAD = "3.6rem 1.6rem 1rem 1.6rem" if IS_DESKTOP else "0.6rem 0.8rem 2rem 0.8rem"
 MAXW = "1800px" if IS_DESKTOP else "1100px"
-HEADER = "" if IS_DESKTOP else 'header[data-testid="stHeader"]{height:0; background:transparent}'
+HEADER = "" if IS_DESKTOP else (
+    'header[data-testid="stHeader"]{height:0; background:transparent}'
+    # 휴대폰: 지도 좌우에 손가락으로 페이지를 스크롤할 수 있는 여백을 둡니다
+    'div[data-testid="stElementContainer"]:has(iframe[title^="streamlit_folium"]){padding:0 26px}')
 st.markdown("""<style>
 .block-container{padding:%s; max-width:%s}
 %s
