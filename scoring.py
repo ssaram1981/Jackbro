@@ -69,3 +69,40 @@ def score(g, weights):
     g["투자점수"] = (g["정비점수"] * w["정비"] + g["연식점수"] * w["연식"]
                    + g["저평가점수"] * w["저평가"] + g["가격흐름점수"] * w["가격흐름"]) / tw
     return g.sort_values("투자점수", ascending=False).reset_index(drop=True)
+
+
+ZONE_KIND = "정비구역"
+
+
+def zone_rows(g):
+    """정비구역 자체를 후보 한 줄로 만들기 (summarize 결과 g 를 참고).
+
+    - 재건축: 구역에 속한 아파트 단지의 가격·연식을 씁니다.
+    - 재개발: 구역 안 빌라·단독 실거래가 아직 없어서, 가격은 '같은 동 아파트 평당가'를 참고값으로만 보여주고
+      연식점수는 100(정비구역 지정 요건이 노후도라서), 저평가점수는 50(모름)으로 둡니다.
+      빌라·단독 API가 승인되면 구역 안 매물 가격으로 바꿀 수 있습니다.
+    """
+    rows = []
+    apt = g[g["종류"] == "아파트"]
+    for _, z in load_zones().iterrows():
+        same_dong = apt[(apt["구"] == z["구"]) & (apt["동"] == z["동"])]
+        members = g[(g["정비구역"] == z["구역명"])]
+        has_own = len(members) > 0
+        src = members if has_own else same_dong
+        rows.append({
+            "종류": ZONE_KIND, "구": z["구"], "동": z["동"], "이름": z["구역명"], "지번": "",
+            "거래수": int(members["거래수"].sum()) if has_own else 0,
+            "최근가_만원": members["최근가_만원"].median() if has_own else float("nan"),
+            "최근거래일": members["최근거래일"].max() if has_own else pd.NaT,
+            "평당가_만원": members["평당가_만원"].median() if has_own else float("nan"),
+            "참고평당가_만원": src["평당가_만원"].median() if len(src) else float("nan"),
+            "가격기준": "구역 안 단지" if has_own else "같은 동 아파트 참고",
+            "연식": members["연식"].max() if has_own else float("nan"),
+            "동_상승률": same_dong["동_상승률"].median() if len(same_dong) else float("nan"),
+            "저평가점수": members["저평가점수"].mean() if has_own else 50.0,
+            "가격흐름점수": same_dong["가격흐름점수"].mean() if len(same_dong) else 50.0,
+            "연식점수": members["연식점수"].mean() if has_own else 100.0,
+            "정비점수": float(z["단계점수"]), "정비구역": z["구역명"], "정비단계": z["단계"],
+            "유형": z["유형"], "기준일": z["기준일"], "출처": z["출처"], "메모": z["메모"],
+        })
+    return pd.DataFrame(rows)
