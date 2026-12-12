@@ -92,10 +92,33 @@ def load_prospects(_t):
     return prospects.apt_prospects(s[s["종류"] != scoring.ZONE_KIND]), prospects.dong_prospects(t, scoring.load_zones(), regs)
 
 
-def naver_land(q):
-    """네이버 통합검색으로 매물·호가 보기. 검색 결과 위쪽 '부동산' 칸에 매매 매물과 호가가 나와요.
-    (예전 m.land.naver.com/search 주소는 네이버 부동산 개편 뒤로 검색이 안 돼서 바꿈)"""
-    return "https://search.naver.com/search.naver?query=" + quote(q + " 매물")
+NAVER_TYPES = {"apt": ("complexes", "APT:ABYG:JGC"),            # 아파트·아파트분양권·재건축
+               "villa": ("houses", "VL:DDDGG:JWJT:SGJT:HOJT")}   # 빌라·단독·다가구·전원·상가주택
+
+
+def naver_land(lat=None, lng=None, kind="apt", q="", zoom=17):
+    """네이버 부동산 지도를 그 위치에서 바로 열기 (매매 매물·호가). 위치를 모르면 네이버 부동산 검색으로."""
+    path, types = NAVER_TYPES[kind]
+    if lat is not None and lng is not None and pd.notna(lat) and pd.notna(lng):
+        return f"https://new.land.naver.com/{path}?ms={lat:.6f},{lng:.6f},{zoom}&a={types}&e=RETAIL"
+    return f"https://new.land.naver.com/{path}?sk=" + quote(q) + f"&a={types}&e=RETAIL"
+
+
+def dong_pos(gu, dong):
+    r = regions[(regions["구"] == gu) & (regions["동"] == dong)]
+    return (r.iloc[0]["위도"], r.iloc[0]["경도"]) if len(r) else (None, None)
+
+
+def apt_pos(gu, dong, jibun):
+    r = geo_df[geo_df["주소"] == geo.addr_key(gu, dong, jibun)].dropna()
+    return (r.iloc[0]["위도"], r.iloc[0]["경도"]) if len(r) else (None, None)
+
+
+def naver_buttons(lat, lng, q, where=st, zoom=16):
+    """동네용: 아파트 매물 / 빌라·주택 매물 버튼 두 개."""
+    c1, c2 = where.columns(2)
+    c1.link_button("🏢 아파트 매물·호가", naver_land(lat, lng, "apt", q, zoom), width="stretch")
+    c2.link_button("🏘️ 빌라·주택 매물·호가", naver_land(lat, lng, "villa", q, zoom), width="stretch")
 
 
 if not os.path.exists(TRADES):
@@ -267,8 +290,9 @@ def zone_card(r):
         else:
             st.info("구역 안 빌라·단독 실거래 자료가 아직 없어서, 가격은 같은 동 아파트 평당가를 참고로 보여줘요. "
                     "공공데이터포털에서 연립다세대·단독다가구 API가 승인되면 구역 안 매물과 가격이 여기에 나와요.")
-        st.link_button("🏷️ 네이버에서 이 동네 매물·호가 검색", naver_land(f"{r['구']} {r['동']}"),
-                       width="stretch")
+        st.caption("🏷️ 네이버 부동산에서 이 구역 주변 매물·호가 보기")
+        zl, zg = (r["위도"], r["경도"]) if pd.notna(r["위도"]) else dong_pos(r["구"], r["동"])
+        naver_buttons(zl, zg, f"{r['구']} {r['동']}", zoom=17)
         l1, l2 = st.columns(2)
         l1.link_button("🗺️ 카카오맵에서 찾기", "https://map.kakao.com/?q=" + quote(f"서울 {r['구']} {r['동']} {r['이름']}"),
                        width="stretch")
@@ -308,7 +332,8 @@ def dong_card(gu, dong):
             m3.metric("6개월 변화", f"{d['상승률'] * 100:+.1f}%" if pd.notna(d["상승률"]) else "-")
             st.caption(f"🔎 {d['이유']} · 1년 거래 {d['거래수_12개월']:.0f}건")
         price_chart(prospects.monthly_price(trades, gu, dong))
-        st.link_button("🏷️ 네이버에서 이 동네 매물·호가 검색", naver_land(f"{gu} {dong}"), width="stretch")
+        st.caption("🏷️ 네이버 부동산에서 이 동네 매물·호가 보기")
+        naver_buttons(*dong_pos(gu, dong), f"{gu} {dong}")
         st.caption("말풍선(단지)을 누르면 그 단지 정보가 나와요.")
 
 
@@ -362,7 +387,8 @@ def prospect_tab():
                 if b.button("보기", key=f"pd_{i}", width="stretch"):
                     st.session_state.gu, st.session_state.dong, st.session_state.pick = r["구"], r["동"], None
                     st.rerun()
-                a.link_button("🏷️ 매물·호가 (네이버)", naver_land(f"{r['구']} {r['동']}"))
+                a.link_button("🏘️ 빌라·주택 매물·호가 (네이버)",
+                              naver_land(*dong_pos(r["구"], r["동"]), "villa", f"{r['구']} {r['동']}", 16))
     else:
         a_ = apt_pros if not gu else apt_pros[apt_pros["구"] == gu]
         if st.session_state.dong:
@@ -380,7 +406,8 @@ def prospect_tab():
                 if b.button("지도", key=f"pa_{i}", width="stretch"):
                     go_to("|".join(["아파트", r["구"], r["동"], r["이름"], r["지번"]]))
                     st.rerun()
-                a.link_button("🏷️ 매물·호가 (네이버)", naver_land(f"{r['동']} {name_of(r)}"))
+                a.link_button("🏷️ 매물·호가 (네이버 부동산)",
+                              naver_land(*apt_pos(r["구"], r["동"], r["지번"]), "apt", f"{r['동']} {name_of(r)}"))
 
 
 left, right = st.columns([3, 2], gap="medium") if IS_DESKTOP else (st.container(), st.container())
@@ -489,7 +516,9 @@ with right if not IS_DESKTOP else right.container(height=MAP_H + 40, border=Fals
                               & (apt_pros["지번"] == r["지번"])]
                 if len(ap):
                     st.markdown(f"🔎 **재건축 가능성 {ap.iloc[0]['가능성점수']:.0f}점** · {ap.iloc[0]['이유']}")
-            st.link_button("🏷️ 네이버에서 매물·호가 검색", naver_land(f"{r['동']} {name_of(r)}"), width="stretch")
+            st.link_button("🏷️ 네이버 부동산에서 매물·호가 보기",
+                           naver_land(r["위도"], r["경도"], "apt" if r["종류"] == "아파트" else "villa",
+                                      f"{r['동']} {name_of(r)}"), width="stretch")
             l1, l2 = st.columns(2)
             if pd.notna(r["위도"]):
                 ll = f"{r['위도']:.6f},{r['경도']:.6f}"
