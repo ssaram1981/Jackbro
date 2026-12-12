@@ -16,18 +16,31 @@ st.title("마포구 투자 후보 찾기")
 
 import collect
 import scoring
+import geo
+import folium
+from streamlit_folium import st_folium
 
 
-def get_key():
+def get_key(name="DATA_GO_KR_KEY"):
     """인증키는 Streamlit Cloud의 Secrets 또는 내 PC의 .env 에서만 읽습니다."""
     try:
-        if "DATA_GO_KR_KEY" in st.secrets:
-            return st.secrets["DATA_GO_KR_KEY"]
+        if name in st.secrets:
+            return st.secrets[name]
     except Exception:
         pass
     from dotenv import load_dotenv
     load_dotenv()
-    return os.getenv("DATA_GO_KR_KEY")
+    return os.getenv(name)
+
+
+def find_locations(trades, log):
+    kakao = get_key("KAKAO_REST_KEY")
+    if not kakao:
+        st.warning("지도에 표시하려면 Secrets에 KAKAO_REST_KEY 를 넣어주세요.")
+        return
+    places = trades[["동", "지번", "이름"]].fillna("").astype(str)
+    found, total = geo.locate(kakao, places, DB_PATH, log=log)
+    st.success(f"위치 {found}/{total}곳을 찾았어요.")
 
 
 with st.expander("데이터 업데이트", expanded=not os.path.exists(DB_PATH)):
@@ -44,8 +57,15 @@ with st.expander("데이터 업데이트", expanded=not os.path.exists(DB_PATH))
             except Exception as e:
                 st.error(f"실패: {e}")
                 st.stop()
+        st.success("실거래가 받기 완료!")
+        with sqlite3.connect(DB_PATH) as con:
+            trades = pd.read_sql("select 동, 지번, 이름 from trades", con)
+        with st.spinner("지도 위치 찾는 중..."):
+            try:
+                find_locations(trades, lambda m: log.write(m))
+            except Exception as e:
+                st.error(f"위치 찾기 실패: {e}")
         log.empty()
-        st.success("완료!")
 
 if not os.path.exists(DB_PATH):
     st.info("위의 '데이터 업데이트'에서 먼저 데이터를 받아주세요.")
@@ -79,7 +99,51 @@ def label(r):
     return f"{name} ({r['종류']}, {r['동']})"
 
 
-tab_rank, tab_detail, tab_zone = st.tabs(["후보 순위", "단지 상세", "정비구역"])
+geo_df = geo.load(DB_PATH)
+ranked = geo.attach(ranked, geo_df)
+if "pick" not in st.session_state:
+    st.session_state.pick = None
+
+
+def score_color(s):
+    return "#1a7f37" if s >= 60 else "#2f6fde" if s >= 40 else "#8a8f98"
+
+
+tab_map, tab_rank, tab_detail, tab_zone = st.tabs(["지도", "후보 순위", "단지 상세", "정비구역"])
+
+with tab_map:
+    pts = ranked.dropna(subset=["위도"]).head(300)
+    if pts.empty:
+        st.info("아직 위치 정보가 없어요. '데이터 업데이트'에서 실거래가를 다시 받으면 위치도 함께 찾아요.")
+        if get_key("KAKAO_REST_KEY") and st.button("지금 위치만 찾기"):
+            with sqlite3.connect(DB_PATH) as con:
+                trades = pd.read_sql("select 동, 지번, 이름 from trades", con)
+            with st.spinner("지도 위치 찾는 중..."):
+                find_locations(trades, lambda m: None)
+            st.rerun()
+    else:
+        st.caption("말풍선: 최근 거래가(억) · 색: 투자점수 (초록 60↑, 파랑 40↑, 회색) · 누르면 아래에 정보가 나와요")
+        fmap = folium.Map(location=[pts["위도"].mean(), pts["경도"].mean()], zoom_start=14, tiles="OpenStreetMap")
+        for i, r in pts.iterrows():
+            html = (f'<div style="background:{score_color(r["투자점수"])};color:#fff;border-radius:10px;'
+                    f'padding:2px 6px;font-size:12px;font-weight:600;white-space:nowrap;'
+                    f'box-shadow:0 1px 3px rgba(0,0,0,.35);transform:translate(-50%,-100%);display:inline-block">'
+                    f'{r["최근가_만원"] / 10000:.1f}억</div>')
+            folium.Marker([r["위도"], r["경도"]], icon=folium.DivIcon(html=html, icon_size=(0, 0)),
+                          tooltip=f"#{i} {label(r)}").add_to(fmap)
+        out = st_folium(fmap, height=480, width=None, returned_objects=["last_object_clicked_tooltip"])
+        tip = (out or {}).get("last_object_clicked_tooltip")
+        if tip and tip.startswith("#"):
+            st.session_state.pick = int(tip[1:].split(" ")[0])
+        p = st.session_state.pick
+        if p is not None and p in ranked.index:
+            r = ranked.loc[p]
+            with st.container(border=True):
+                st.markdown(f"**{label(r)}** · 투자점수 **{r['투자점수']:.0f}**")
+                zone = f"{r['정비구역']} · {r['정비단계']}" if r["정비구역"] else "정비구역 정보 없음"
+                st.caption(f"최근 {r['최근가_만원'] / 10000:.2f}억 ({r['최근거래일']:%Y-%m}) · 평당 {r['평당가_만원']:,.0f}만 · "
+                           f"{r['연식']:.0f}년차 · 거래 {r['거래수']}건 · {zone}")
+                st.caption("자세한 그래프는 '단지 상세' 탭에서 볼 수 있어요.")
 
 with tab_rank:
     st.caption(f"조건에 맞는 단지·건물 {len(ranked):,}곳 중 상위 20곳")
@@ -94,7 +158,10 @@ with tab_detail:
     if ranked.empty:
         st.info("조건에 맞는 후보가 없어요.")
     else:
-        idx = st.selectbox("단지 선택", ranked.index[:100], format_func=lambda i: f"{i + 1}. {label(ranked.loc[i])}")
+        opts = list(ranked.index[:100])
+        if st.session_state.pick in ranked.index and st.session_state.pick not in opts:
+            opts.insert(0, st.session_state.pick)
+        idx = st.selectbox("단지 선택", opts, index=opts.index(st.session_state.pick) if st.session_state.pick in opts else 0, format_func=lambda i: f"{i + 1}. {label(ranked.loc[i])}")
         r = ranked.loc[idx]
         st.metric("투자 점수", f"{r['투자점수']:.0f}점")
         parts = pd.DataFrame({"지표": ["정비사업 단계", "연식", "저평가", "가격 흐름"],
