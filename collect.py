@@ -1,11 +1,11 @@
-"""1단계: 마포구 매매 실거래가를 공공데이터포털에서 받아 data/trades.db 에 저장합니다.
+"""서울 25개 구 매매 실거래가를 공공데이터포털에서 받아 data/trades.parquet 에 저장합니다.
 
-실행: python collect.py            (최근 24개월)
-      python collect.py --months 6 (최근 6개월만)
+GitHub Actions가 매일 자동으로 실행합니다 (.github/workflows/update-data.yml).
+직접 실행: python collect.py                 (처음엔 24개월, 이후엔 최근 3개월만 새로 받음)
+          python collect.py --gu 마포구 --months 3
 """
 import argparse
 import os
-import sqlite3
 import time
 import xml.etree.ElementTree as ET
 from datetime import date
@@ -14,19 +14,24 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 
-LAWD_CD = "11440"  # 서울 마포구 법정동코드 앞 5자리
+GU = {
+    "종로구": "11110", "중구": "11140", "용산구": "11170", "성동구": "11200", "광진구": "11215",
+    "동대문구": "11230", "중랑구": "11260", "성북구": "11290", "강북구": "11305", "도봉구": "11320",
+    "노원구": "11350", "은평구": "11380", "서대문구": "11410", "마포구": "11440", "양천구": "11470",
+    "강서구": "11500", "구로구": "11530", "금천구": "11545", "영등포구": "11560", "동작구": "11590",
+    "관악구": "11620", "서초구": "11650", "강남구": "11680", "송파구": "11710", "강동구": "11740",
+}
 BASE = "https://apis.data.go.kr/1613000"
-# 매물 종류별 API (모두 공공데이터포털에서 활용신청 필요)
 APIS = {
     "아파트": "RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev",
     "연립다세대": "RTMSDataSvcRHTrade/getRTMSDataSvcRHTrade",
     "단독다가구": "RTMSDataSvcSHTrade/getRTMSDataSvcSHTrade",
 }
-DB_PATH = os.path.join(os.path.dirname(__file__), "data", "trades.db")
+DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+TRADES_PATH = os.path.join(DATA_DIR, "trades.parquet")
 
 
 def recent_months(n):
-    """오늘 기준 최근 n개월을 'YYYYMM' 문자열 목록으로 돌려줍니다."""
     y, m = date.today().year, date.today().month
     out = []
     for _ in range(n):
@@ -38,97 +43,113 @@ def recent_months(n):
 
 
 def parse_items(xml_text):
-    """API 응답(XML)에서 거래 목록을 꺼냅니다. 오류 응답이면 예외를 냅니다."""
     root = ET.fromstring(xml_text)
     code = root.findtext(".//resultCode")
     if code not in (None, "00", "000"):
         raise RuntimeError(f"API 오류 {code}: {root.findtext('.//resultMsg')}")
     rows = [{c.tag: (c.text or "").strip() for c in item} for item in root.iter("item")]
-    total = int(root.findtext(".//totalCount") or 0)
-    return rows, total
+    return rows, int(root.findtext(".//totalCount") or 0)
 
 
-def fetch(kind, ymd, key):
+def fetch(kind, lawd, ymd, key):
     rows, page = [], 1
     while True:
-        r = requests.get(
-            f"{BASE}/{APIS[kind]}",
-            params={"serviceKey": key, "LAWD_CD": LAWD_CD, "DEAL_YMD": ymd,
-                    "pageNo": page, "numOfRows": 1000},
-            timeout=30,
-        )
-        r.raise_for_status()
-        items, total = parse_items(r.text)
+        for attempt in range(3):
+            try:
+                r = requests.get(f"{BASE}/{APIS[kind]}",
+                                 params={"serviceKey": key, "LAWD_CD": lawd, "DEAL_YMD": ymd,
+                                         "pageNo": page, "numOfRows": 1000}, timeout=30)
+                r.raise_for_status()
+                items, total = parse_items(r.text)
+                break
+            except requests.RequestException:
+                if attempt == 2:
+                    raise
+                time.sleep(3)
         rows += items
         if len(rows) >= total or not items:
             return rows
         page += 1
 
 
-def tidy(df, kind):
-    """원본 칸 이름을 알아보기 쉬운 이름으로 정리하고 숫자로 바꿉니다."""
+def tidy(df, kind, gu):
     def col(*names):
         for n in names:
             if n in df.columns:
                 return df[n]
         return pd.Series([None] * len(df), index=df.index)
 
-    out = pd.DataFrame({
+    return pd.DataFrame({
         "종류": kind,
-        "동": col("umdNm", "법정동"),
-        "지번": col("jibun", "지번"),
-        "이름": col("aptNm", "mhouseNm", "아파트", "연립다세대"),
+        "구": gu,
+        "동": col("umdNm", "법정동").astype(str).str.strip(),
+        "지번": col("jibun", "지번").fillna("").astype(str).str.strip(),
+        "이름": col("aptNm", "mhouseNm", "아파트", "연립다세대").fillna("").astype(str).str.strip(),
         "거래금액_만원": pd.to_numeric(col("dealAmount", "거래금액").astype(str).str.replace(",", ""), errors="coerce"),
-        "전용면적": pd.to_numeric(col("excluUseAr", "전용면적"), errors="coerce"),
+        "전용면적": pd.to_numeric(col("excluUseAr", "전용면적", "totalFloorAr", "연면적"), errors="coerce"),
         "대지면적": pd.to_numeric(col("plottageAr", "landAr", "대지권면적", "대지면적"), errors="coerce"),
-        "층": col("floor", "층"),
+        "층": col("floor", "층").astype(str),
         "건축년도": pd.to_numeric(col("buildYear", "건축년도"), errors="coerce"),
         "계약일": pd.to_datetime(
             col("dealYear", "년").astype(str) + "-" + col("dealMonth", "월").astype(str) + "-" + col("dealDay", "일").astype(str),
             errors="coerce"),
-        "해제여부": col("cdealType", "해제여부"),
+        "해제여부": col("cdealType", "해제여부").fillna("").astype(str).str.strip(),
     })
-    return out
 
 
-def collect_all(key, months=24, log=print):
-    """모든 매물 종류 x 최근 months개월을 받아 하나의 표로 돌려줍니다."""
-    frames = []
-    for kind in APIS:
-        for ymd in recent_months(months):
-            try:
-                rows = fetch(kind, ymd, key)
-            except Exception as e:  # 한 달 실패해도 나머지는 계속
-                log(f"[{kind} {ymd}] 실패: {e}")
-                continue
-            log(f"[{kind} {ymd}] {len(rows)}건")
-            if rows:
-                frames.append(tidy(pd.DataFrame(rows), kind))
-            time.sleep(0.2)  # 서버에 부담 주지 않도록 잠깐 쉽니다
+def collect_all(key, months, gus=None, log=print):
+    gus = gus or list(GU)
+    frames, fails = [], 0
+    for gu in gus:
+        for kind in APIS:
+            n = 0
+            for ymd in recent_months(months):
+                try:
+                    rows = fetch(kind, GU[gu], ymd, key)
+                except Exception as e:
+                    fails += 1
+                    log(f"[{gu} {kind} {ymd}] 실패: {e}")
+                    continue
+                n += len(rows)
+                if rows:
+                    frames.append(tidy(pd.DataFrame(rows), kind, gu))
+                time.sleep(0.1)
+            log(f"{gu} {kind}: {n}건")
     if not frames:
         raise RuntimeError("받은 데이터가 없습니다. 인증키와 활용신청 승인 여부를 확인하세요.")
     df = pd.concat(frames, ignore_index=True)
-    return df[df["해제여부"].fillna("").str.strip().isin(["", "None"])]  # 취소된 거래 제외
-
-
-def save(df):
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    with sqlite3.connect(DB_PATH) as con:
-        df.to_sql("trades", con, if_exists="replace", index=False)
+    df = df[df["해제여부"].isin(["", "None", "nan"])].drop(columns="해제여부")
+    log(f"총 {len(df)}건, 실패 {fails}회")
+    return df
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--months", type=int, default=24)
+    ap.add_argument("--months", type=int, default=None, help="받을 개월 수 (기본: 처음 24, 이후 3)")
+    ap.add_argument("--keep", type=int, default=24, help="보관할 개월 수")
+    ap.add_argument("--gu", nargs="*", help="특정 구만 (예: 마포구 용산구)")
     args = ap.parse_args()
 
     load_dotenv()
     key = os.getenv("DATA_GO_KR_KEY")
     if not key or "여기에" in key:
-        raise SystemExit(".env 파일에 DATA_GO_KR_KEY 를 먼저 넣어주세요 (README 참고).")
-    df = collect_all(key, args.months)
-    save(df)
-    print(f"완료: {len(df)}건을 {DB_PATH} 에 저장했습니다.")
+        raise SystemExit("DATA_GO_KR_KEY 가 없습니다 (.env 또는 GitHub Secrets).")
+
+    old = pd.read_parquet(TRADES_PATH) if os.path.exists(TRADES_PATH) else None
+    months = args.months or (3 if old is not None else args.keep)
+    new = collect_all(key, months, args.gu)
+
+    if old is not None:
+        # 새로 받은 (구, 기간) 범위의 옛 데이터는 지우고 새 데이터로 교체
+        start = pd.Timestamp(recent_months(months)[-1] + "01")
+        gus = set(new["구"])
+        old = old[~(old["구"].isin(gus) & (old["계약일"] >= start))]
+        new = pd.concat([old, new], ignore_index=True)
+    cutoff = pd.Timestamp(recent_months(args.keep)[-1] + "01")
+    new = new[new["계약일"] >= cutoff].sort_values("계약일").reset_index(drop=True)
+    os.makedirs(DATA_DIR, exist_ok=True)
+    new.to_parquet(TRADES_PATH, index=False)
+    print(f"저장: {len(new)}건 → {TRADES_PATH}")
 
 
 if __name__ == "__main__":

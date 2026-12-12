@@ -47,14 +47,12 @@ streamlit run app.py           # 화면 열기 (브라우저가 자동으로 열
 
 인증키는 Secrets에만 넣고, 저장소 파일이나 채팅에는 넣지 않습니다.
 
-## 투자 점수 (2단계)
+## 서울 전체 + 자동 업데이트 (4단계)
 
-- `scoring.py`: 정비사업 단계, 연식, 저평가, 가격 흐름으로 0~100점 계산. 가중치는 앱에서 조절
-- `data/zones.csv`: 마포구 정비구역 목록. GitHub에서 직접 고쳐도 됩니다 (단계점수: 0~100)
-- Streamlit Cloud는 앱이 재시작되면 받은 실거래가가 지워집니다. 그럴 땐 '데이터 업데이트'를 다시 눌러 주세요.
-
-## 지도 (3단계)
-
-- 단지 주소를 카카오 로컬 API로 좌표로 바꿔 지도에 가격 말풍선으로 표시합니다 (`geo.py`).
-- Streamlit Secrets에 한 줄 추가: `KAKAO_REST_KEY = "카카오 REST API 키"`
-- 카카오디벨로퍼스에서 앱을 만들고 [카카오맵] > [사용 설정]을 ON으로 해야 동작합니다.
+- 데이터는 **GitHub Actions**가 매일 오전 6시에 자동으로 받아 `data/` 폴더에 저장합니다.
+  - `collect.py`: 서울 25개 구 아파트·연립다세대·단독다가구 매매 실거래가 → `data/trades.parquet` (처음 24개월, 이후 최근 3개월만 새로)
+  - `geo.py`: 카카오 로컬 API로 구·동 중심(`data/regions.csv`)과 아파트 위치(`data/geo.csv`) 찾기
+- 필요한 GitHub Secrets (저장소 Settings > Secrets and variables > Actions): `DATA_GO_KR_KEY`, `KAKAO_REST_KEY`
+- 바로 실행: 저장소 Actions 탭 > "실거래가 자동 업데이트" > Run workflow
+- 앱(`app.py`): 지도에서 서울 → 구 → 동 → 단지로 눌러 들어가며 보기. 빌라·단독 위치는 동을 고른 뒤 버튼으로 찾음
+- 점수(`scoring.py`): 정비사업 단계(`data/zones.csv`), 연식, 같은 구 안 저평가, 동별 가격 흐름
