@@ -3,6 +3,7 @@
 실행: streamlit run app.py
 데이터(data/*.parquet, *.csv)는 GitHub Actions가 매일 자동으로 갱신합니다.
 """
+import importlib
 import os
 from urllib.parse import quote
 
@@ -14,6 +15,10 @@ from streamlit_folium import st_folium
 
 import geo
 import scoring
+
+# GitHub에 새 코드가 올라오면 app.py 만 새로 읽히고 geo/scoring 은 예전 것이 남을 수 있어서 매번 새로 읽습니다
+geo = importlib.reload(geo)
+scoring = importlib.reload(scoring)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 TRADES = os.path.join(DATA_DIR, "trades.parquet")
