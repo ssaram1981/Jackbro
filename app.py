@@ -14,11 +14,13 @@ import streamlit as st
 from streamlit_folium import st_folium
 
 import geo
+import prospects
 import scoring
 
 # GitHub에 새 코드가 올라오면 app.py 만 새로 읽히고 geo/scoring 은 예전 것이 남을 수 있어서 매번 새로 읽습니다
 geo = importlib.reload(geo)
 scoring = importlib.reload(scoring)
+prospects = importlib.reload(prospects)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 TRADES = os.path.join(DATA_DIR, "trades.parquet")
@@ -83,11 +85,25 @@ def load_all(_t):
     return trades, pd.concat([summary, scoring.zone_rows(summary)], ignore_index=True)
 
 
+@st.cache_data(show_spinner="잠재 후보지 분석 중...")
+def load_prospects(_t):
+    t, s = load_all(_t)
+    regs = geo.load_regions().fillna({"동": ""})
+    return prospects.apt_prospects(s[s["종류"] != scoring.ZONE_KIND]), prospects.dong_prospects(t, scoring.load_zones(), regs)
+
+
+def naver_land(q):
+    """네이버 부동산 검색 결과 (매물·호가는 네이버에서 직접 확인)."""
+    return "https://m.land.naver.com/search/result/" + quote(q)
+
+
 if not os.path.exists(TRADES):
     st.info("아직 데이터가 없어요. GitHub 저장소의 Actions 탭에서 '실거래가 자동 업데이트'를 실행해 주세요.")
     st.stop()
 
-trades, summary = load_all(mtime(TRADES) + mtime(scoring.ZONES_PATH))
+DATA_T = mtime(TRADES) + mtime(scoring.ZONES_PATH)
+trades, summary = load_all(DATA_T)
+apt_pros, dong_pros = load_prospects(DATA_T)
 geo_df = pd.concat([geo.load_geo(), st.session_state.get("extra_geo", pd.DataFrame(columns=["주소", "위도", "경도"]))])
 regions = geo.load_regions().fillna({"동": ""})
 for k in ("gu", "dong", "pick", "last_tip"):
@@ -250,6 +266,8 @@ def zone_card(r):
         else:
             st.info("구역 안 빌라·단독 실거래 자료가 아직 없어서, 가격은 같은 동 아파트 평당가를 참고로 보여줘요. "
                     "공공데이터포털에서 연립다세대·단독다가구 API가 승인되면 구역 안 매물과 가격이 여기에 나와요.")
+        st.link_button("🏷️ 네이버 부동산에서 이 동네 매물·호가 보기", naver_land(f"서울 {r['구']} {r['동']}"),
+                       width="stretch")
         l1, l2 = st.columns(2)
         l1.link_button("🗺️ 카카오맵에서 찾기", "https://map.kakao.com/?q=" + quote(f"서울 {r['구']} {r['동']} {r['이름']}"),
                        width="stretch")
@@ -260,6 +278,37 @@ def zone_card(r):
         fig = px.bar(parts, x="점수", y="지표", orientation="h", range_x=[0, 100], height=180)
         fig.update_layout(margin=dict(l=0, r=0, t=10, b=0))
         st.plotly_chart(fig, width="stretch")
+
+
+def price_chart(q, height=200):
+    if q.empty:
+        st.caption("거래 자료가 없어요.")
+        return
+    fig = px.line(q, x="분기", y="평당가_만원", markers=True, height=height, hover_data={"거래수": True})
+    fig.update_layout(margin=dict(l=0, r=0, t=10, b=0), yaxis_title="평당가(만원, 분기)", xaxis_title=None)
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+
+
+def dong_card(gu, dong):
+    """동을 골랐을 때: 동네 시세와 재개발·재건축 가능성, 매물 보러 가기."""
+    d = dong_pros[(dong_pros["구"] == gu) & (dong_pros["동"] == dong)]
+    with st.container(border=True):
+        c1, c2 = st.columns([3, 1])
+        c1.markdown(f'<p class="card-title">📍 {gu} {dong}</p><span class="chip">동네 시세 · 가능성</span>',
+                    unsafe_allow_html=True)
+        if len(d):
+            d = d.iloc[0]
+            c2.markdown(f'<div style="text-align:right"><div style="font-size:.75rem;color:{GRAY}">가능성</div>'
+                        f'<div class="big" style="color:{score_color(d["가능성점수"])}">{d["가능성점수"]:.0f}</div></div>',
+                        unsafe_allow_html=True)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("평당가(1년)", pyeong(d["평당가_만원"]) if pd.notna(d["평당가_만원"]) else "-")
+            m2.metric("84㎡ 환산", won(d["84환산_만원"]) if pd.notna(d["84환산_만원"]) else "-")
+            m3.metric("6개월 변화", f"{d['상승률'] * 100:+.1f}%" if pd.notna(d["상승률"]) else "-")
+            st.caption(f"🔎 {d['이유']} · 1년 거래 {d['거래수_12개월']:.0f}건")
+        price_chart(prospects.monthly_price(trades, gu, dong))
+        st.link_button("🏷️ 네이버 부동산에서 이 동네 매물·호가 보기", naver_land(f"서울 {gu} {dong}"), width="stretch")
+        st.caption("말풍선(단지)을 누르면 그 단지 정보가 나와요.")
 
 
 def add_zone_markers(fmap, df, small):
@@ -280,6 +329,57 @@ def go_to(item_id):
     """후보(단지·정비구역)를 골라 지도를 그 동으로 옮기기. id = 종류|구|동|이름|지번"""
     parts = item_id.split("|")
     st.session_state.gu, st.session_state.dong, st.session_state.pick = parts[1], parts[2], item_id
+
+
+def prospect_tab():
+    """아직 정비구역이 아니어도 재건축·재개발 가능성이 높아 보이는 곳."""
+    gu = st.session_state.gu
+    where = " ".join(x for x in [gu, st.session_state.dong] if x) or "서울 전체"
+    mode = st.radio("보기", ["재개발·재건축 동네", "재건축 단지(30년↑ 아파트)"], horizontal=True,
+                    label_visibility="collapsed", key="pros_mode")
+    with st.expander("ℹ️ 점수는 이렇게 매겨요"):
+        st.markdown(
+            "- **동네**: 30년 넘은 건물 비율 40% · 구 평균보다 싼 정도 25% · 같은/이웃 동 정비구역·모아타운 20% · "
+            "최근 6개월 가격 흐름 15%\n"
+            "- **단지**: 연식 45% · 구 안에서 평당가 낮은 정도 25% · 거래 활발 15% · 동 가격 흐름 15%\n"
+            "- 지금은 **아파트 실거래만** 있어서 빌라·단독 노후도는 빠져 있어요. 빌라·단독 API가 승인되면 자동으로 들어가요.\n"
+            "- 용적률·대지지분(재건축 사업성의 핵심)은 건축물대장 API 승인 후에 더할 수 있어요.\n"
+            "- **시세**는 국토부 실거래가, **매물·호가**는 공개 API가 없어서 네이버 부동산 버튼으로 확인해요.")
+    if mode.startswith("재개발"):
+        d = dong_pros if not gu else dong_pros[dong_pros["구"] == gu]
+        st.caption(f"{where} · 가능성 높은 동네 상위 {min(len(d), 20)}곳 (예산: 84㎡ 환산가 기준 표시)")
+        for i, r in enumerate(d.head(20).to_dict("records"), 1):
+            with st.container(border=True):
+                a, b = st.columns([4, 1])
+                a.markdown(f"**{i}. {r['구']} {r['동']}**", unsafe_allow_html=True)
+                over = " · 💸예산 초과" if pd.notna(r["84환산_만원"]) and r["84환산_만원"] > budget * 10000 else ""
+                price = (f"평당 {pyeong(r['평당가_만원'])} · 84㎡ 환산 {won(r['84환산_만원'])}{over}"
+                         if pd.notna(r["평당가_만원"]) else "최근 1년 거래 없음")
+                a.caption(f"{price}\n\n🔎 {r['이유']}")
+                b.markdown(f"<div style='text-align:right' class='big'><span style='color:{score_color(r['가능성점수'])}'>"
+                           f"{r['가능성점수']:.0f}</span></div>", unsafe_allow_html=True)
+                if b.button("보기", key=f"pd_{i}", width="stretch"):
+                    st.session_state.gu, st.session_state.dong, st.session_state.pick = r["구"], r["동"], None
+                    st.rerun()
+                a.link_button("🏷️ 매물·호가 (네이버)", naver_land(f"서울 {r['구']} {r['동']}"))
+    else:
+        a_ = apt_pros if not gu else apt_pros[apt_pros["구"] == gu]
+        if st.session_state.dong:
+            a_ = a_[a_["동"] == st.session_state.dong]
+        a_ = a_[(a_["최근가_만원"] <= budget * 10000)] if st.checkbox("예산 안의 단지만", value=True, key="pros_budget") else a_
+        st.caption(f"{where} · 정비구역 밖 30년 안팎 아파트 {len(a_):,}곳 중 상위 20곳")
+        for i, r in enumerate(a_.head(20).to_dict("records"), 1):
+            with st.container(border=True):
+                a, b = st.columns([4, 1])
+                a.markdown(f"**{i}. {name_of(r)}** <span class='chip'>{r['구']} {r['동']}</span>", unsafe_allow_html=True)
+                a.caption(f"최근 {won(r['최근가_만원'])} ({r['최근거래일']:%Y.%m}) · 평당 {pyeong(r['평당가_만원'])} · "
+                          f"거래 {r['거래수']}건\n\n🔎 {r['이유']}")
+                b.markdown(f"<div style='text-align:right' class='big'><span style='color:{score_color(r['가능성점수'])}'>"
+                           f"{r['가능성점수']:.0f}</span></div>", unsafe_allow_html=True)
+                if b.button("지도", key=f"pa_{i}", width="stretch"):
+                    go_to("|".join(["아파트", r["구"], r["동"], r["이름"], r["지번"]]))
+                    st.rerun()
+                a.link_button("🏷️ 매물·호가 (네이버)", naver_land(f"{r['동']} {name_of(r)}"))
 
 
 left, right = st.columns([3, 2], gap="medium") if IS_DESKTOP else (st.container(), st.container())
@@ -353,6 +453,8 @@ with left:
 # ---------------- 선택한 단지 정보 카드 ----------------
 with right if not IS_DESKTOP else right.container(height=MAP_H + 40, border=False):
     sel = ranked[ranked["id"] == st.session_state.pick]
+    if not len(sel) and st.session_state.dong:
+        dong_card(st.session_state.gu, st.session_state.dong)
     if len(sel) and sel.iloc[0]["종류"] == ZK:
         zone_card(sel.iloc[0])
     elif len(sel):
@@ -372,6 +474,12 @@ with right if not IS_DESKTOP else right.container(height=MAP_H + 40, border=Fals
             m3.metric("동 6개월 변화", f"{r['동_상승률'] * 100:+.1f}%" if pd.notna(r["동_상승률"]) else "-")
             if r["정비구역"]:
                 st.markdown(f"🏗️ **{r['정비구역']}** · {r['정비단계']}")
+            else:
+                ap = apt_pros[(apt_pros["구"] == r["구"]) & (apt_pros["동"] == r["동"]) & (apt_pros["이름"] == r["이름"])
+                              & (apt_pros["지번"] == r["지번"])]
+                if len(ap):
+                    st.markdown(f"🔎 **재건축 가능성 {ap.iloc[0]['가능성점수']:.0f}점** · {ap.iloc[0]['이유']}")
+            st.link_button("🏷️ 네이버 부동산에서 매물·호가 보기", naver_land(f"{r['동']} {name_of(r)}"), width="stretch")
             l1, l2 = st.columns(2)
             if pd.notna(r["위도"]):
                 ll = f"{r['위도']:.6f},{r['경도']:.6f}"
@@ -400,7 +508,7 @@ with right if not IS_DESKTOP else right.container(height=MAP_H + 40, border=Fals
                              width="stretch", hide_index=True, height=220)
 
     # ---------------- 아래: 후보 순위 / 정비구역 ----------------
-    tab_rank, tab_zone = st.tabs(["후보 순위", "정비구역"])
+    tab_rank, tab_pros, tab_zone = st.tabs(["후보 순위", "🔎 잠재 후보지", "정비구역"])
     with tab_rank:
         where = " ".join(x for x in [st.session_state.gu, st.session_state.dong] if x) or "서울 전체"
         st.caption(f"{where} · 조건에 맞는 {len(scope):,}곳 중 상위 20곳")
@@ -422,6 +530,8 @@ with right if not IS_DESKTOP else right.container(height=MAP_H + 40, border=Fals
                 if b.button("지도", key=f"go_{i}", width="stretch"):
                     go_to(r["id"])
                     st.rerun()
+    with tab_pros:
+        prospect_tab()
     with tab_zone:
         st.caption("뉴스·고시 기준 정비구역 목록 (현재 마포구만). 기준일이 오래된 곳은 최신 단계를 확인하세요. "
                    "GitHub의 data/zones.csv 를 고치면 반영됩니다.")
