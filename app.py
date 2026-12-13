@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import importlib
 import os
+import re
 from urllib.parse import quote
 
 import folium
@@ -363,7 +364,7 @@ def stepper_html(tl):
         if s["status"] == "now":
             right = "진행 중" + (f" · {s['date']}" if s["date"] else "")
         else:
-            right = s["date"] or (f"+약 {s['years']:g}년" if s["status"] == "todo" and s["years"] else "")
+            right = s["date"] or (f"+약 {years_txt(s['years'])}" if s["status"] == "todo" and s["years"] else "")
         out.append(f"<div style='display:flex;align-items:center;gap:10px;min-height:26px;font-size:.86rem'>"
                    f"<i style='width:10px;height:10px;border-radius:50%;border:2px solid {ring};background:{fill};"
                    f"flex:none;{halo}'></i><span style='font-weight:{weight};color:{tcolor}'>{s['name']}</span>"
@@ -423,6 +424,28 @@ def project_section(r, e=None):
 
 def name_of(r):
     return r["이름"] or f"{r['동']} {r['지번']}"
+
+
+def age(v):
+    """연식 표시 (건축년도를 모르면 '연식 모름')."""
+    return "연식 모름" if pd.isna(v) else f"{v:.0f}년차"
+
+
+def kind_label(k):
+    """종류 이름을 읽기 쉽게: 단독다가구 → 단독·다가구"""
+    return {"단독다가구": "단독·다가구", "연립다세대": "연립·다세대"}.get(k, k)
+
+
+def stage_short(s):
+    """좁은 칸(태그·말풍선)용 단계 이름: 괄호 설명은 빼고 단어 중간에서 자르지 않음."""
+    s = re.sub(r"\s*\(.*?\)", "", str(s)).strip()
+    return s.split("·")[0] if len(s) > 10 else s
+
+
+def years_txt(y):
+    """+약 0.75년 → +약 9개월, 1.25년 → +약 1년 3개월"""
+    m = round(y * 12)
+    return f"{m // 12}년" * (m >= 12) + (" " * (m >= 12 and m % 12 > 0)) + (f"{m % 12}개월" if m % 12 else "")
 
 
 def won(v):
@@ -559,7 +582,7 @@ with (right if IS_DESKTOP else st.container()):
 
         # 필터 칩 (누르면 바로 바뀜)
         all_kinds = sorted(summary["종류"].unique())
-        kinds = st.pills("종류", all_kinds, selection_mode="multi", default=all_kinds, key="chip_kind",
+        kinds = st.pills("종류", all_kinds, selection_mode="multi", default=all_kinds, key="chip_kind", format_func=kind_label,
                          label_visibility="collapsed") or all_kinds
         price_chip = st.pills("가격", list(PRICE_CHIPS), default="~15억", key="chip_price",
                               label_visibility="collapsed") or "가격 전체"
@@ -588,7 +611,7 @@ with (right if IS_DESKTOP else st.container()):
                 st.rerun()
 
 in_zone = summary["정비구역"] != ""
-fits = (summary["최근가_만원"] <= budget * 10000) & (summary["연식"] >= min_age)
+fits = (summary["최근가_만원"] <= budget * 10000) & (summary["연식"].isna() | (summary["연식"] >= min_age))
 base = summary[summary["종류"].isin(kinds) & (fits | (summary["종류"] == ZK) | (zone_any & in_zone))]
 ranked = scoring.score(base, weights)
 ranked["id"] = ranked["종류"] + "|" + ranked["구"] + "|" + ranked["동"] + "|" + ranked["이름"] + "|" + ranked["지번"]
@@ -706,10 +729,10 @@ def zone_card(r):
     if len(mem):
         st.markdown("<div class='h4'>구역 안 단지</div>" + "".join(
             f"<div class='ck'><div><b>{name_of(m)}</b> {won(m['최근가_만원'])} · 평당 {pyeong(m['평당가_만원'])} · "
-            f"{m['연식']:.0f}년차</div></div>" for m in mem.to_dict("records")), unsafe_allow_html=True)
+            f"{age(m['연식'])}</div></div>" for m in mem.to_dict("records")), unsafe_allow_html=True)
     else:
         st.caption("구역 안 빌라·단독 실거래 자료가 아직 없어서, 가격은 같은 동 아파트 평당가를 참고로 보여줘요. "
-                   "연립다세대·단독다가구 API가 승인되면 구역 안 매물과 가격이 여기에 나와요.")
+                   "연립·다세대, 단독·다가구 API가 승인되면 구역 안 매물과 가격이 여기에 나와요.")
     zl, zg = (r["위도"], r["경도"]) if pd.notna(r["위도"]) else dong_pos(r["구"], r["동"])
     naver_buttons(zl, zg, f"{r['구']} {r['동']}", zoom=17)
     l1, l2 = st.columns(2)
@@ -770,7 +793,7 @@ def add_zone_markers(fmap, df, small):
             folium.CircleMarker([r.위도, r.경도], radius=6, color="#fff", weight=2, fill=True, fill_color=ZONE,
                                 fill_opacity=1, tooltip=f"C|{r.id}").add_to(fmap)
         else:
-            html = bubble(r.이름, f"{r.정비단계[:9]}", "zone", compact=True)
+            html = bubble(r.이름, stage_short(r.정비단계), "zone", compact=True)
             folium.Marker([r.위도, r.경도], icon=folium.DivIcon(html=html, icon_size=(0, 0)),
                           tooltip=f"C|{r.id}", z_index_offset=1000).add_to(fmap)
 
@@ -862,7 +885,7 @@ with left:
             fmap = new_map(pts["위도"].mean(), pts["경도"].mean(), 16)
             for r in pts.itertuples():
                 if r.종류 == ZK:
-                    html = bubble(r.이름, f"{r.정비단계[:9]} · {r.투자점수:.0f}점", "zone",
+                    html = bubble(r.이름, f"{stage_short(r.정비단계)} · {r.투자점수:.0f}점", "zone",
                                   r.id == st.session_state.pick)
                 else:
                     val = pyeong(r.평당가_만원) if show == "평당가" else won(r.최근가_만원)
@@ -924,8 +947,11 @@ with right if not IS_DESKTOP else right.container(height=PANEL_H, border=False):
             r = sel.iloc[0]
             e = evaluate_row(r)
             lv, text = e["summary"]
-            meta = f"{r['종류']} · {r['구']} {r['동']} · {r['연식']:.0f}년차 · 거래 {r['거래수']}건"
-            if r["정비구역"]:
+            meta = f"{kind_label(r['종류'])} · {r['구']} {r['동']} · {age(r['연식'])} · 거래 {r['거래수']}건"
+            if str(r["정비구역"]).endswith("(같은 동)"):
+                meta += (f"<br><span class='tag z'>같은 동 정비구역</span> {r['정비구역'][:-6]} · {r['정비단계']}"
+                         " (이 집이 구역 안인지는 확인 필요)")
+            elif r["정비구역"]:
                 meta += f"<br><span class='tag z'>정비구역</span> {r['정비구역']} · {r['정비단계']}"
             st.markdown(head_html(name_of(r), meta, lv, text), unsafe_allow_html=True)
             ap = apt_pros[(apt_pros["구"] == r["구"]) & (apt_pros["동"] == r["동"]) & (apt_pros["이름"] == r["이름"])
@@ -996,10 +1022,11 @@ with right if not IS_DESKTOP else right.container(height=PANEL_H, border=False):
                                         r["투자점수"]),
                                unsafe_allow_html=True)
                 else:
-                    zt = f"<span class='tag z'>{r['정비단계'][:8]}</span>" if r["정비구역"] else ""
+                    zt = ("" if not r["정비구역"] else "<span class='tag z'>같은 동 정비구역</span>"
+                          if str(r["정비구역"]).endswith("(같은 동)") else f"<span class='tag z'>{stage_short(r['정비단계'])}</span>")
                     over = "<span class='tag red'>예산 초과</span>" if r["최근가_만원"] > budget * 10000 else ""
                     a.markdown(row_html(i, name_of(r), zt + over + badge(r["id"]),
-                                        f"{r['연식']:.0f}년차 · {r['구']} {r['동']}",
+                                        f"{age(r['연식'])} · {r['구']} {r['동']}",
                                         won(r["최근가_만원"]), f"<span style='color:{MUTE}'>평당 {pyeong(r['평당가_만원'])}</span>",
                                         r["투자점수"]), unsafe_allow_html=True)
                 if b.button("지도", key=f"go_{i}", width="stretch"):

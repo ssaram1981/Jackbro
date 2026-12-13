@@ -57,6 +57,7 @@ def dong_prospects(trades, zones, regions=None):
     """
     t = trades.copy()
     t["평당가_만원"] = t["거래금액_만원"] / (t["전용면적"] / 3.3058)
+    t["건축년도"] = t["건축년도"].where(t["건축년도"] >= 1930)  # 1900·1911 등은 '모름' 자리 채움값
     t["연식"] = pd.Timestamp.today().year - t["건축년도"]
     last = t["계약일"].max()
     t12 = t[t["계약일"] > last - pd.DateOffset(months=12)]
