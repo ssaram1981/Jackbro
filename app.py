@@ -227,30 +227,54 @@ LV_COLOR = {"green": ("#e6f4ea", "#137333"), "yellow": ("#fff4d6", "#8a5a00"), "
             "gray": ("#f1f3f4", "#3c4043")}
 
 
+STEP_STYLE = {  # 상태: (색, 동그라미 안 글자, 이름표, 이름표 배경, 이름표 글자색, 글자 굵기, 단계 이름 색)
+    "done": ("#0f9d58", "✓", "완료", "#e6f4ea", "#137333", 500, "#1f2430"),
+    "now": ("#3b5bdb", "●", "진행중", "#3b5bdb", "#fff", 800, "#3b5bdb"),
+    "todo": ("#c4c9d2", "", "진행전", "#f1f3f4", "#7b8494", 400, "#9aa0a6"),
+}
+
+
 def stepper_html(tl):
-    """사업 절차 진행 바 (세로). 지난 단계 ✔, 현재 단계 ●, 남은 단계 ○, 빨간 선 = 지위양도 금지 시작."""
-    rows = []
-    if tl["idx"] < 0:
-        rows.append(f"<div style='color:#3b5bdb;font-weight:700;margin-bottom:4px'>📍 지금: 정비구역 지정 전</div>")
-    for s in tl["steps"]:
-        if s["lock"]:
-            rows.append("<div style='border-top:2px dashed #d93025;color:#d93025;font-size:.75rem;font-weight:700;"
-                        "margin:4px 0 2px;padding-top:2px'>⛔ 여기부터 사면 조합원 불가 (현금청산)</div>")
-        if s["status"] == "done":
-            dot, color, weight = "✔", "#0f9d58", 500
-        elif s["status"] == "now":
-            dot, color, weight = "●", "#3b5bdb", 800
-        else:
-            dot, color, weight = "○", "#9aa0a6", 400
-        right = s["date"] or (f"+약 {s['years']:g}년" if s["status"] == "todo" and s["years"] else "")
-        now = " <span class='chip' style='background:#3b5bdb;color:#fff'>지금</span>" if s["status"] == "now" else ""
-        rows.append(f"<div style='display:flex;justify-content:space-between;align-items:center;line-height:1.55'>"
-                    f"<span style='color:{color};font-weight:{weight}'>{dot}&nbsp; {s['name']}{now}</span>"
-                    f"<span style='color:#7b8494;font-size:.78rem'>{right}</span></div>")
+    """사업 절차 진행 바 (세로). 단계마다 완료/진행중/진행전 이름표, 완료 구간은 초록 선, 빨간 점선 = 지위양도 금지 시작."""
+    steps = tl["steps"]
+    n = len(steps)
+    cnt = {k: sum(s["status"] == k for s in steps) for k in STEP_STYLE}
     a, b = tl["left"]
-    rows.append(f"<div style='margin-top:6px;font-size:.85rem'>⏳ 입주까지 보통 <b>약 {a}~{b}년</b> 남았어요 "
-                f"(전국 평균 재건축·재개발 약 10년)</div>")
-    return "<div style='background:#fafbfd;border:1px solid #e6e9ef;border-radius:12px;padding:10px 12px'>" + "".join(rows) + "</div>"
+    now = f"{tl['now']} ({tl['idx'] + 1}/{n}단계)" if tl["idx"] >= 0 else f"정비구역 지정 전 (0/{n}단계)"
+    out = [f"<div style='display:flex;justify-content:space-between;gap:8px;font-size:.88rem;font-weight:700;color:#3a4256'>"
+           f"<span>📍 지금: {now}</span><span style='white-space:nowrap'>입주까지 약 {a}~{b}년</span></div>",
+           "<div style='height:10px;border-radius:5px;background:#e6e9ef;margin:6px 0 4px;overflow:hidden;display:flex'>"
+           f"<div style='width:{cnt['done'] / n * 100:.0f}%;background:#0f9d58'></div>"
+           f"<div style='width:{cnt['now'] / n * 100:.0f}%;background:#3b5bdb'></div></div>",
+           f"<div style='font-size:.75rem;color:#7b8494;margin-bottom:8px'><span style='color:#0f9d58'>■ 완료 {cnt['done']}</span>"
+           f" · <span style='color:#3b5bdb'>■ 진행중 {cnt['now']}</span> · ■ 진행전 {cnt['todo']}</div>"]
+    for i, s in enumerate(steps):
+        if s["lock"]:
+            out.append("<div style='border-top:2px dashed #d93025;color:#d93025;font-size:.75rem;font-weight:700;"
+                       "margin:0 0 6px 32px;padding-top:2px'>⛔ 여기부터 사면 조합원 불가 (현금청산)</div>")
+        color, icon, label, pbg, pfg, weight, tcolor = STEP_STYLE[s["status"]]
+        nxt = steps[i + 1]["status"] if i + 1 < n else None
+        line_color = "#0f9d58" if s["status"] == "done" and nxt in ("done", "now") else "#dfe3ea"
+        dot = (f"<div style='width:20px;height:20px;border-radius:50%;flex:0 0 auto;display:flex;align-items:center;"
+               f"justify-content:center;font-size:12px;font-weight:800;color:#fff;box-sizing:border-box;"
+               f"background:{color if s['status'] != 'todo' else '#fff'};border:2px solid {color}'>{icon}</div>")
+        line = f"<div style='width:3px;flex:1;min-height:12px;background:{line_color}'></div>" if nxt else ""
+        if s["status"] == "now":
+            right = f"{s['date']} " if s["date"] else ""
+        else:
+            right = s["date"] or (f"+약 {s['years']:g}년" if s["status"] == "todo" and s["years"] else "")
+        box = "background:#eef2ff;border-radius:10px;margin:0 -6px;padding:4px 6px 0;" if s["status"] == "now" else ""
+        out.append(f"<div style='display:flex;align-items:stretch;gap:10px;{box}'>"
+                   f"<div style='display:flex;flex-direction:column;align-items:center;width:22px'>{dot}{line}</div>"
+                   f"<div style='flex:1;display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:8px'>"
+                   f"<span style='font-size:.92rem;font-weight:{weight};color:{tcolor}'>{s['name']}"
+                   f"<span style='font-size:.7rem;font-weight:700;border-radius:999px;padding:1px 8px;margin-left:6px;"
+                   f"background:{pbg};color:{pfg};white-space:nowrap'>{label}</span></span>"
+                   f"<span style='font-size:.75rem;color:#7b8494;white-space:nowrap'>{right}</span></div></div>")
+    out.append("<div style='margin-top:2px;font-size:.78rem;color:#7b8494'>⏳ 남은 기간은 보통 걸리는 기간으로 계산했어요 "
+               "(전국 평균 재건축·재개발 약 10년)</div>")
+    return ("<div style='background:#fafbfd;border:1px solid #e6e9ef;border-radius:14px;padding:12px 14px'>"
+            + "".join(out) + "</div>")
 
 
 def project_section(r):
