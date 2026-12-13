@@ -3,6 +3,7 @@
 실행: streamlit run app.py
 데이터(data/*.parquet, *.csv)는 GitHub Actions가 매일 자동으로 갱신합니다.
 """
+import base64
 import importlib
 import os
 from urllib.parse import quote
@@ -81,8 +82,7 @@ st.markdown("""<style>
 .st-key-topbar{border-bottom:1px solid var(--line);padding:2px 0 8px;margin-bottom:4px}
 .st-key-topbar [data-testid="stTextInput"] input{background:var(--paper);border-color:transparent}
 .brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:1.08rem;letter-spacing:-.3px;color:var(--ink);margin:2px 0 6px}
-.brand i{width:20px;height:20px;border:2px solid var(--brand);border-radius:4px;flex:none;
-  background:repeating-linear-gradient(135deg,var(--brand) 0 1.5px,transparent 1.5px 5px)}
+.brand img{width:28px;height:28px;border-radius:7px;flex:none}
 .brand small{margin-left:auto;font-size:.78rem;font-weight:500;color:var(--sub)}
 .st-key-topbar [data-testid="stHorizontalBlock"]{flex-wrap:nowrap;gap:.5rem}
 .st-key-topbar [data-testid="stHorizontalBlock"] > div{min-width:0}
@@ -451,6 +451,16 @@ PRICE_CHIPS = {"~10억": 10, "~15억": 15, "~20억": 20, "~30억": 30, "가격 �
 AGE_CHIPS = {"연식 전체": 0, "10년+": 10, "20년+": 20, "25년+": 25, "30년+": 30}
 
 
+def _logo():
+    """앱 아이콘(낡은 집 → 새 아파트) 그림을 위쪽 바 로고로 씁니다."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon.png")
+    with open(path, "rb") as f:
+        return "data:image/png;base64," + base64.b64encode(f.read()).decode()
+
+
+LOGO = _logo()
+
+
 def clear_search():
     st.session_state.q = ""
 
@@ -462,7 +472,7 @@ def pick_search(gu, dong, item_id):
 
 with (right if IS_DESKTOP else st.container()):
     with st.container(key="topbar"):
-        st.markdown(f'<div class="brand"><i></i>서울 정비지도<small>실거래 {DATA_DAY} 기준</small></div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="brand"><img src="{LOGO}" alt="">서울 정비지도<small>실거래 {DATA_DAY} 기준</small></div>', unsafe_allow_html=True)
         q = st.text_input("검색", placeholder="단지·동 이름 검색 (예: 성산시영, 공덕동)", key="q",
                           label_visibility="collapsed").strip()
         if q:
