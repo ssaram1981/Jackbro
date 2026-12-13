@@ -35,7 +35,8 @@ UP, DOWN, OK, WARN, RISK = "#D1343F", "#2563C9", "#1E7F5C", "#B7791F", "#C0392B"
 GRAY = MUTE
 ZK = scoring.ZONE_KIND
 
-st.set_page_config(page_title="서울 정비지도", layout="wide")
+st.set_page_config(page_title="서울 정비지도", layout="wide",
+                   page_icon=os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "icon.png"))
 
 # ---------------- 화면 모드: 노트북(넓은 화면) / 모바일 ----------------
 # 주소 뒤에 ?view=mobile 또는 ?view=desktop 을 붙이면 강제로 바꿀 수 있고,

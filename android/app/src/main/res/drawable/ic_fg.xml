@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 앱 아이콘 (재건축·재개발): 빗금 친 낡은 집 → 새 아파트. 바탕색은 ic_bg.xml -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF"
-        android:pathData="M54,28c-11.6,0 -21,9.4 -21,21c0,15.8 21,33 21,33s21,-17.2 21,-33c0,-11.6 -9.4,-21 -21,-21z" />
-    <path android:fillColor="#0F9D58"
-        android:pathData="M54,37l-12,10v14h8v-8h8v8h8v-14z" />
+    <group android:scaleX="0.82" android:scaleY="0.82" android:pivotX="54" android:pivotY="54">
+        <group>
+            <clip-path android:pathData="M30,74 V58 L41,49 L52,58 V74 Z" />
+            <path android:strokeColor="#9FD3DC" android:strokeWidth="1.6" android:pathData="M-12,80 L28,40 M-8,80 L32,40 M-4,80 L36,40 M0,80 L40,40 M4,80 L44,40 M8,80 L48,40 M12,80 L52,40 M16,80 L56,40 M20,80 L60,40 M24,80 L64,40 M28,80 L68,40 M32,80 L72,40 M36,80 L76,40 M40,80 L80,40 M44,80 L84,40 M48,80 L88,40 M52,80 L92,40 M56,80 L96,40" />
+        </group>
+        <path android:strokeColor="#9FD3DC" android:strokeWidth="2.2" android:strokeLineJoin="round"
+            android:pathData="M30,74 V58 L41,49 L52,58 V74 Z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M58,32h20v42h-20z" />
+        <path android:fillColor="#0F4C5C" android:pathData="M62,37h4v4h-4z M70,37h4v4h-4z M62,45h4v4h-4z M70,45h4v4h-4z M62,53h4v4h-4z M70,53h4v4h-4z M62,61h4v4h-4z M70,61h4v4h-4z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M26,74h56v3h-56z" />
+    </group>
 </vector>
