@@ -37,8 +37,16 @@ jobs:
         env:
           KAKAO_REST_KEY: ${{ secrets.KAKAO_REST_KEY }}
         run: python -u geo.py
-      - name: 위치 저장
+      - name: 건축물대장(용적률·대지면적·용도지역) 받기
+        if: always() && hashFiles('data/trades.parquet') != ''
+        timeout-minutes: 60
+        continue-on-error: true
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          KAKAO_REST_KEY: ${{ secrets.KAKAO_REST_KEY }}
+        run: python -u bldg.py
+      - name: 위치·건축물대장 저장
         if: always()
         run: |
           git add data/
-          git diff --cached --quiet || (git commit -m "위치 업데이트 $(date +%F)" && git pull --rebase && git push)
+          git diff --cached --quiet || (git commit -m "위치·건축물대장 업데이트 $(date +%F)" && git pull --rebase && git push)

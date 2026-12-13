@@ -13,6 +13,8 @@ import plotly.express as px
 import streamlit as st
 from streamlit_folium import st_folium
 
+import bldg
+import checks
 import geo
 import prospects
 import scoring
@@ -21,6 +23,8 @@ import scoring
 geo = importlib.reload(geo)
 scoring = importlib.reload(scoring)
 prospects = importlib.reload(prospects)
+checks = importlib.reload(checks)
+bldg = importlib.reload(bldg)
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 TRADES = os.path.join(DATA_DIR, "trades.parquet")
@@ -156,6 +160,152 @@ geo_df = pd.concat([geo.load_geo(), st.session_state.get("extra_geo", pd.DataFra
 regions = geo.load_regions().fillna({"동": ""})
 for k in ("gu", "dong", "pick", "last_tip"):
     st.session_state.setdefault(k, None)
+
+
+@st.cache_data
+def load_registers(t):
+    """건축물대장 요약 (주소 → 용적률·대지면적·세대수·용도지역). 아직 없으면 빈 사전."""
+    b = bldg.load_bldg()
+    return {r["주소"]: r for r in b.to_dict("records") if r.get("상태") in ("총괄표제부", "표제부")}
+
+
+BLDG_T = mtime(bldg.BLDG_PATH)
+registers = load_registers(BLDG_T)
+zones_df = scoring.load_zones()
+
+
+def zone_of(r):
+    """단지·구역 한 줄 → zones.csv 의 구역 정보(dict). '(같은 동)'은 구역 안인지 몰라서 None."""
+    name = r["이름"] if r["종류"] == ZK else str(r.get("정비구역") or "")
+    if not name or name.endswith("(같은 동)"):
+        return None
+    z = zones_df[zones_df["구역명"] == name]
+    return z.iloc[0].to_dict() if len(z) else None
+
+
+def register_of(r):
+    if r["종류"] != ZK:
+        return registers.get(geo.addr_key(r["구"], r["동"], r["지번"]))
+    mem = summary[(summary["종류"] == "아파트") & (summary["정비구역"] == r["이름"])]
+    for m in mem.to_dict("records"):
+        if geo.addr_key(m["구"], m["동"], m["지번"]) in registers:
+            return registers[geo.addr_key(m["구"], m["동"], m["지번"])]
+    return None
+
+
+def evaluate_row(r):
+    item = {"종류": r["종류"], "연식": r.get("연식"),
+            "건축년도": None if r["종류"] in (ZK, "아파트") or pd.isna(r.get("연식")) else pd.Timestamp.today().year - r["연식"]}
+    return checks.evaluate(item, zone_of(r), register_of(r))
+
+
+@st.cache_data(show_spinner=False)
+def check_counts(t):
+    """정비구역·건축물대장 자료가 있는 곳만 미리 판정 (🔴 숨기기·배지용). id → (🔴 개수, 🟡 개수)"""
+    out = {}
+    for r in summary.to_dict("records"):
+        zoned = r["종류"] == ZK or (r["정비구역"] and not str(r["정비구역"]).endswith("(같은 동)"))
+        if zoned or (r["종류"] != ZK and geo.addr_key(r["구"], r["동"], r["지번"]) in registers):
+            e = evaluate_row(r)
+            out["|".join([r["종류"], r["구"], r["동"], r["이름"], r["지번"]])] = (e["red"], e["yellow"])
+    return out
+
+
+COUNTS = check_counts((DATA_T, BLDG_T))
+
+
+def badge(item_id):
+    """목록에 붙이는 🔴/🟡 배지 (정비구역·건축물대장 자료가 있는 곳만)."""
+    if item_id not in COUNTS:
+        return ""
+    red, yellow = COUNTS[item_id]
+    out = (f"<span class='chip' style='background:#fde8e8;color:#c5221f'>🔴 {red}</span>" if red else "")
+    return out + f"<span class='chip' style='background:#fff4d6;color:#8a5a00'>🟡 {yellow}</span>"
+
+
+LV_COLOR = {"green": ("#e6f4ea", "#137333"), "yellow": ("#fff4d6", "#8a5a00"), "red": ("#fde8e8", "#c5221f"),
+            "gray": ("#f1f3f4", "#3c4043")}
+
+
+def stepper_html(tl):
+    """사업 절차 진행 바 (세로). 지난 단계 ✔, 현재 단계 ●, 남은 단계 ○, 빨간 선 = 지위양도 금지 시작."""
+    rows = []
+    if tl["idx"] < 0:
+        rows.append(f"<div style='color:#3b5bdb;font-weight:700;margin-bottom:4px'>📍 지금: 정비구역 지정 전</div>")
+    for s in tl["steps"]:
+        if s["lock"]:
+            rows.append("<div style='border-top:2px dashed #d93025;color:#d93025;font-size:.75rem;font-weight:700;"
+                        "margin:4px 0 2px;padding-top:2px'>⛔ 여기부터 사면 조합원 불가 (현금청산)</div>")
+        if s["status"] == "done":
+            dot, color, weight = "✔", "#0f9d58", 500
+        elif s["status"] == "now":
+            dot, color, weight = "●", "#3b5bdb", 800
+        else:
+            dot, color, weight = "○", "#9aa0a6", 400
+        right = s["date"] or (f"+약 {s['years']:g}년" if s["status"] == "todo" and s["years"] else "")
+        now = " <span class='chip' style='background:#3b5bdb;color:#fff'>지금</span>" if s["status"] == "now" else ""
+        rows.append(f"<div style='display:flex;justify-content:space-between;align-items:center;line-height:1.55'>"
+                    f"<span style='color:{color};font-weight:{weight}'>{dot}&nbsp; {s['name']}{now}</span>"
+                    f"<span style='color:#7b8494;font-size:.78rem'>{right}</span></div>")
+    a, b = tl["left"]
+    rows.append(f"<div style='margin-top:6px;font-size:.85rem'>⏳ 입주까지 보통 <b>약 {a}~{b}년</b> 남았어요 "
+                f"(전국 평균 재건축·재개발 약 10년)</div>")
+    return "<div style='background:#fafbfd;border:1px solid #e6e9ef;border-radius:12px;padding:10px 12px'>" + "".join(rows) + "</div>"
+
+
+def project_section(r):
+    """🏗 정비사업 탭: 결론 → 진행 바 → 용적률·사업성 → 매수 체크리스트 → 계약 전 서류 → 규정 요약"""
+    zone = zone_of(r)
+    if zone is None and r["종류"] != ZK:
+        zname = str(r.get("정비구역") or "")
+        if zname.endswith("(같은 동)"):
+            st.info(f"같은 동에 🏗️ {zname[:-6]}이 있어요. 이 집이 구역 안인지 구청·조합에 꼭 확인하세요. 아래는 구역 밖 기준이에요.")
+        elif r["종류"] == "아파트" and pd.notna(r.get("연식")) and r["연식"] < 25:
+            st.info(f"{r['연식']:.0f}년차라 아직 재건축 대상이 아니에요(보통 30년부터 논의). 아래는 참고용이에요.")
+    e = evaluate_row(r)
+    lv, text = e["summary"]
+    bg, fg = LV_COLOR[lv]
+    st.markdown(f"<div style='background:{bg};color:{fg};border-radius:12px;padding:10px 12px;font-weight:700'>"
+                f"{checks.ICON[lv]} {text}</div>", unsafe_allow_html=True)
+    st.caption(f"{e['kind']} · 🔴 {e['red']} · 🟡 {e['yellow']} · {checks.RULES_AS_OF} 규정 기준")
+
+    st.markdown("**🗺️ 사업 절차 · 현재 위치 · 남은 일정**")
+    st.markdown(stepper_html(e["timeline"]), unsafe_allow_html=True)
+
+    st.markdown("**📐 용적률 · 사업성**")
+    b = e["biz"]
+    pct = lambda v: f"{v:.0f}%" if v else "-"
+    m1, m2, m3 = st.columns(3)
+    m1.metric("현재 용적률", pct(b["현재용적률"]), b["출처"] or None, delta_color="off")
+    m2.metric("계획 용적률", pct(b["계획용적률"]), f"상한 {pct(b['상한용적률'])}" if b["상한용적률"] else None,
+              delta_color="off")
+    m3.metric("세대수", f"{b['기존세대']:,.0f}→{b['계획세대']:,.0f}" if b["기존세대"] and b["계획세대"]
+              else (f"{b['기존세대']:,.0f}" if b["기존세대"] else "-"),
+              f"{b['증가율'] * 100:+.0f}%" if b["증가율"] is not None else None, delta_color="off")
+    m4, m5, m6 = st.columns(3)
+    m4.metric("용도지역", (b["용도지역"] or "-").replace("일반주거지역", "일주").replace("제", "")[:12])
+    m5.metric("대지지분(세대 평균)", f"{b['대지지분_평']:.1f}평" if b["대지지분_평"] else "-")
+    m6.metric("비례율", pct(b["비례율"]))
+    if not registers:
+        st.caption("현재 용적률·대지지분은 건축물대장 자료가 들어오면 매일 자동으로 채워져요.")
+
+    st.markdown("**✅ 매수 체크리스트**")
+    group = None
+    for c in e["checks"]:
+        if c["group"] != group:
+            group = c["group"]
+            st.markdown(f"<div style='margin-top:6px;font-weight:700;color:#3a4256'>{group}</div>", unsafe_allow_html=True)
+        st.markdown(f"<div style='font-size:.9rem;line-height:1.45;margin:3px 0'>{checks.ICON[c['level']]} "
+                    f"<b>{c['name']}</b> — {c['text']}</div>", unsafe_allow_html=True)
+    with st.expander("📄 계약 전 서류 직접 확인 (체크해 보세요)"):
+        for i, d in enumerate(checks.DOCS):
+            st.checkbox(d, key=f"doc_{r['id']}_{i}")
+        st.caption("체크 표시는 앱을 다시 열면 지워져요.")
+    with st.expander("📚 꼭 알아둘 규정 요약"):
+        st.markdown(checks.RULES)
+        if zone and zone.get("출처"):
+            st.markdown(f"구역 정보 출처: [{zone.get('기준일', '')} 기사·고시]({zone['출처']}) · 확인일 {zone.get('확인일') or '-'}")
+    st.caption("참고용 판정이에요. 계약 전에 조합·구청에 조합원 자격과 권리산정기준일을 꼭 확인하세요.")
 
 def name_of(r):
     return r["이름"] or f"{r['동']} {r['지번']}"
@@ -366,11 +516,15 @@ def zone_card(r):
                        width="stretch")
         if r["출처"]:
             l2.link_button("📰 출처 기사 보기", r["출처"], width="stretch")
-        parts = pd.DataFrame({"지표": ["정비사업 단계", "연식(노후도)", "저평가", "가격 흐름"],
-                              "점수": [r["정비점수"], r["연식점수"], r["저평가점수"], r["가격흐름점수"]]})
-        fig = px.bar(parts, x="점수", y="지표", orientation="h", range_x=[0, 100], height=180)
-        fig.update_layout(margin=dict(l=0, r=0, t=10, b=0))
-        st.plotly_chart(fig, width="stretch")
+        z1, z2 = st.tabs(["🏗 정비사업", "점수 근거"])
+        with z1:
+            project_section(r)
+        with z2:
+            parts = pd.DataFrame({"지표": ["정비사업 단계", "연식(노후도)", "저평가", "가격 흐름"],
+                                  "점수": [r["정비점수"], r["연식점수"], r["저평가점수"], r["가격흐름점수"]]})
+            fig = px.bar(parts, x="점수", y="지표", orientation="h", range_x=[0, 100], height=180)
+            fig.update_layout(margin=dict(l=0, r=0, t=10, b=0))
+            st.plotly_chart(fig, width="stretch")
 
 
 def price_chart(q, height=200):
@@ -466,7 +620,9 @@ def prospect_tab():
         for i, r in enumerate(a_.head(20).to_dict("records"), 1):
             with st.container(border=True):
                 a, b = st.columns([4, 1])
-                a.markdown(f"**{i}. {name_of(r)}** <span class='chip'>{r['구']} {r['동']}</span>", unsafe_allow_html=True)
+                pid = "|".join(["아파트", r["구"], r["동"], r["이름"], r["지번"]])
+                a.markdown(f"**{i}. {name_of(r)}** <span class='chip'>{r['구']} {r['동']}</span>{badge(pid)}",
+                           unsafe_allow_html=True)
                 a.caption(f"최근 {won(r['최근가_만원'])} ({r['최근거래일']:%Y.%m}) · 평당 {pyeong(r['평당가_만원'])} · "
                           f"거래 {r['거래수']}건\n\n🔎 {r['이유']}")
                 b.markdown(f"<div style='text-align:right' class='big'><span style='color:{score_color(r['가능성점수'])}'>"
@@ -604,7 +760,9 @@ with right if not IS_DESKTOP else right.container(height=PANEL_H, border=False):
                 h = h[(h["이름"] == r["이름"]) & (h["지번"] == r["지번"])].copy()
                 h["거래가(억)"] = h["거래금액_만원"] / 10000
                 h["면적"] = h["전용면적"].round(0).astype("Int64").astype(str) + "㎡"
-                t1, t2, t3 = st.tabs(["시세", "점수 근거", "거래 내역"])
+                t0, t1, t2, t3 = st.tabs(["🏗 정비사업", "시세", "점수 근거", "거래 내역"])
+                with t0:
+                    project_section(r)
                 with t1:
                     fig = px.scatter(h, x="계약일", y="거래가(억)", color="면적", height=260)
                     fig.update_layout(margin=dict(l=0, r=0, t=10, b=0), legend=dict(orientation="h", y=-0.25))
@@ -623,13 +781,15 @@ with right if not IS_DESKTOP else right.container(height=PANEL_H, border=False):
     tab_rank, tab_pros, tab_zone = st.tabs(["후보 순위", "🔎 잠재 후보지", "정비구역"])
     with tab_rank:
         where = " ".join(x for x in [st.session_state.gu, st.session_state.dong] if x) or "서울 전체"
-        st.caption(f"{where} · 조건에 맞는 {len(scope):,}곳 중 상위 20곳")
-        for i, r in enumerate(scope.head(20).to_dict("records"), 1):
+        hide_red = st.checkbox("🔴 있는 곳 숨기기 (지금 사면 조합원이 안 되는 곳 등)", key="hide_red")
+        lst = scope[[COUNTS.get(i, (0, 0))[0] == 0 for i in scope["id"]]] if hide_red else scope
+        st.caption(f"{where} · 조건에 맞는 {len(lst):,}곳 중 상위 20곳 · 🔴🟡 = 매수 체크 결과")
+        for i, r in enumerate(lst.head(20).to_dict("records"), 1):
             with st.container(border=True):
                 a, b = st.columns([4, 1])
                 zone = f" · 🏗️ {r['정비구역']}({r['정비단계']})" if r["정비구역"] else ""
                 a.markdown(f"**{i}. {name_of(r)}** <span class='chip'>{r['구']} {r['동']}</span>"
-                           f"<span class='chip'>{r['종류']}</span>", unsafe_allow_html=True)
+                           f"<span class='chip'>{r['종류']}</span>{badge(r['id'])}", unsafe_allow_html=True)
                 if r["종류"] == ZK:
                     ref = r["참고평당가_만원"]
                     a.caption(f"🏗️ {r['정비단계']} · {r['유형']} · 기준 {r['기준일']}"
@@ -656,9 +816,18 @@ with right if not IS_DESKTOP else right.container(height=PANEL_H, border=False):
             with st.container(border=True):
                 a, b = st.columns([4, 1])
                 a.markdown(f"**🏗️ {z['이름']}** <span class='chip'>{z['구']} {z['동']}</span>"
-                           f"<span class='chip'>{z['유형']}</span>", unsafe_allow_html=True)
+                           f"<span class='chip'>{z['유형']}</span>{badge(z['id'])}", unsafe_allow_html=True)
                 src = f" · [출처]({z['출처']})" if z["출처"] else ""
-                a.caption(f"{z['정비단계']} · 기준 {z['기준일']}{src}" + (f" · {z['메모']}" if z["메모"] else ""))
+                ev = evaluate_row(z)
+                lock = ev["checks"][0]
+                bz = ev["biz"]
+                far = (f" · 용적률 {bz['현재용적률']:.0f}%→{bz['계획용적률']:.0f}%" if bz["현재용적률"] and bz["계획용적률"]
+                       else f" · 계획 용적률 {bz['계획용적률']:.0f}%" if bz["계획용적률"] else "")
+                hh = f" · {bz['기존세대']:,.0f}→{bz['계획세대']:,.0f}세대" if bz["기존세대"] and bz["계획세대"] else ""
+                a.caption(f"{z['정비단계']} · 기준 {z['기준일']}{src}\n\n"
+                          f"{checks.ICON[lock['level']]} 지위양도 {'불가' if lock['level'] == 'red' else '가능'}"
+                          f" · 입주까지 약 {ev['timeline']['left'][0]}~{ev['timeline']['left'][1]}년{far}{hh}"
+                          + (f"\n\n{z['메모']}" if z["메모"] else ""))
                 if b.button("지도", key=f"zgo_{j}", width="stretch"):
                     go_to(z["id"])
                     st.rerun()
