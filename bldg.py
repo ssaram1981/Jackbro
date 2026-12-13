@@ -2,7 +2,8 @@
 
 - 대상: 25년 넘은 아파트 단지 + 정비구역(zones.csv) 단지 (재건축 사업성 판단에 필요한 곳)
 - 주소 → 카카오 주소검색으로 법정동코드·본번·부번을 얻고 → 건축물대장 총괄표제부(없으면 표제부)·지역지구 조회
-- GitHub Actions가 매일 아직 안 받은 단지만 조금씩 받아서 추가합니다 (하루 사용량 제한 때문)
+- GitHub Actions가 매일 실행: 새 단지를 먼저 받고, 남은 여유로 오래전에 확인한 단지부터 다시 확인해 최신으로 바꿉니다
+  (하루 최대 PER_RUN곳: 지금 대상 약 2,300곳이라 매일 전부 갱신)
 실행: python bldg.py            (필요: DATA_GO_KR_KEY, KAKAO_REST_KEY / 건축물대장 API 활용신청)
 """
 import os
@@ -21,9 +22,10 @@ DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 BLDG_PATH = os.path.join(DATA_DIR, "bldg.csv")
 BASES = ["https://apis.data.go.kr/1613000/BldRgstHubService",   # 건축HUB 건축물대장정보 (2024~)
          "https://apis.data.go.kr/1613000/BldRgstService_v2"]   # 예전 주소 (혹시 몰라서 예비로)
-COLS = ["주소", "대지면적", "연면적", "용적률", "건폐율", "세대수", "동수", "용도지역", "사용승인일", "상태", "조회일"]
+COLS = ["주소", "법정동코드", "대지면적", "연면적", "용적률", "건폐율", "세대수", "동수", "용도지역", "사용승인일", "상태", "조회일"]
 MIN_AGE = 25
-PER_RUN = 1200
+PER_RUN = 2500          # 하루에 조회할 단지 수 (대상 약 2,300곳을 매일 전부 갱신. API마다 하루 1만 회 한도 안)
+RETRY_DAYS = 30         # 주소를 못 찾았거나 대장이 없던 곳은 30일 뒤 다시 시도
 
 
 class AuthError(RuntimeError):
@@ -32,8 +34,14 @@ class AuthError(RuntimeError):
 
 def load_bldg():
     if os.path.exists(BLDG_PATH):
-        return pd.read_csv(BLDG_PATH, dtype={"주소": str, "용도지역": str, "사용승인일": str, "상태": str})
+        return pd.read_csv(BLDG_PATH, dtype={"주소": str, "법정동코드": str, "용도지역": str, "사용승인일": str, "상태": str})
     return pd.DataFrame(columns=COLS)
+
+
+def parcel_from_code(code):
+    """저장해 둔 법정동코드(시군구5+법정동5+대지구분1+본번4+부번4) → 조회용 튜플 (카카오 호출 아끼기)"""
+    c = str(code or "")
+    return (c[:5], c[5:10], c[10], c[11:15], c[15:19]) if len(c) == 19 else None
 
 
 def kakao_parcel(key, query):
@@ -120,15 +128,25 @@ def main():
         raise SystemExit("DATA_GO_KR_KEY, KAKAO_REST_KEY 가 필요합니다.")
     trades = pd.read_parquet(os.path.join(DATA_DIR, "trades.parquet"))
     known = load_bldg()
-    todo = targets(trades)
-    todo = todo[~todo["주소"].isin(set(known["주소"]))].head(PER_RUN)
-    print(f"건축물대장 받을 단지 {len(todo)}곳 (이미 {len(known)}곳)", flush=True)
+    tg = targets(trades)
+    new_t = tg[~tg["주소"].isin(set(known["주소"]))]
+    # 다시 확인할 곳: 오래전에 확인한 순서. 못 찾았던 곳은 RETRY_DAYS 지나야 다시
+    k = known.copy()
+    k["조회일"] = pd.to_datetime(k["조회일"], errors="coerce")
+    ok = k["상태"].isin(["총괄표제부", "표제부"])
+    due = ok | (k["조회일"].isna()) | (k["조회일"] < pd.Timestamp.today() - pd.Timedelta(days=RETRY_DAYS))
+    old_t = tg.merge(k[due & k["주소"].isin(set(tg["주소"]))][["주소", "조회일"]], on="주소")
+    old_t = old_t[old_t["조회일"].isna() | (old_t["조회일"] < pd.Timestamp(date.today()))]
+    old_t = old_t.sort_values("조회일", na_position="first").drop(columns="조회일")
+    todo = pd.concat([new_t, old_t]).head(PER_RUN)
+    codes = dict(zip(known["주소"], known.get("법정동코드", pd.Series(dtype=str))))
+    print(f"건축물대장: 새 단지 {min(len(new_t), PER_RUN)}곳 + 다시 확인 {len(todo) - min(len(new_t), PER_RUN)}곳 (저장된 곳 {len(known)})", flush=True)
     base, new = None, []
     for i, r in enumerate(todo.itertuples(), 1):
         try:
-            parcel = kakao_parcel(kakao, r.주소)
+            parcel = parcel_from_code(codes.get(r.주소)) or kakao_parcel(kakao, r.주소)
             if parcel is None:
-                new.append({"주소": r.주소, "상태": "주소 못 찾음"})
+                new.append({"주소": r.주소, "상태": "주소 못 찾음", "조회일": date.today().isoformat()})
                 continue
             for b in ([base] if base else BASES):
                 try:
@@ -148,14 +166,16 @@ def main():
         except requests.RequestException as e:
             print(f"{r.주소}: 네트워크 오류 {e}", flush=True)
             continue
-        new.append({"주소": r.주소, **row, "조회일": date.today().isoformat()})
+        new.append({"주소": r.주소, "법정동코드": "".join(parcel), **row, "조회일": date.today().isoformat()})
         if i % 100 == 0:
             print(f"{i}/{len(todo)}", flush=True)
         time.sleep(0.05)
     if new:
-        out = pd.concat([known, pd.DataFrame(new)], ignore_index=True).reindex(columns=COLS)
+        # 같은 주소는 오늘 받은 것으로 바꿔서 저장 (매일 갱신)
+        out = (pd.concat([known, pd.DataFrame(new)], ignore_index=True).reindex(columns=COLS)
+                 .drop_duplicates("주소", keep="last"))
         out.to_csv(BLDG_PATH, index=False)
-        print(f"저장: 새로 {len(new)}곳, 전체 {len(out)}곳", flush=True)
+        print(f"저장: 오늘 확인 {len(new)}곳, 전체 {len(out)}곳", flush=True)
 
 
 if __name__ == "__main__":
