@@ -218,7 +218,7 @@ def evaluate(item, zone=None, bldg=None, today=None):
                       "매도인이 1주택 10년 보유·5년 거주 등 예외에 해당할 때만 가능해요."))
     elif idx >= lock - 2:
         out.append(_c(g, "조합원 지위양도", "yellow",
-                      f"지금은 살 수 있지만 {lock_name}이 나면 그 뒤로는 조합원 지위를 못 넘겨받아요. 인가 시점을 확인하세요."))
+                      f"지금은 살 수 있지만 {lock_name} 뒤에는 조합원 지위를 못 넘겨받아요. 인가 시점을 확인하세요."))
     else:
         out.append(_c(g, "조합원 지위양도", "green", f"{lock_name} 전이라 지금 사도 조합원이 될 수 있어요."))
 

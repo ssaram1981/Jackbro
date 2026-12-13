@@ -24,6 +24,7 @@ def load_zones():
 def prepare(df):
     df = df.copy()
     df["평당가_만원"] = df["거래금액_만원"] / (df["전용면적"] / 3.3058)
+    df["건축년도"] = df["건축년도"].where(df["건축년도"] >= 1930)  # 1900·1911 등은 '모름' 자리 채움값
     df["연식"] = date.today().year - df["건축년도"]
     for c in ["이름", "지번"]:
         df[c] = df[c].fillna("").astype(str)
@@ -45,7 +46,7 @@ def summarize(df):
     g = g.join(trend, on=by)
     g["저평가점수"] = (1 - g.groupby(["구", "종류"])["평당가_만원"].rank(pct=True)) * 100
     g["가격흐름점수"] = g["동_상승률"].rank(pct=True).fillna(0.5) * 100
-    g["연식점수"] = ((g["연식"] - 20) / 25).clip(0, 1) * 100
+    g["연식점수"] = (((g["연식"] - 20) / 25).clip(0, 1) * 100).fillna(50)  # 연식을 모르면 중간값
 
     g["정비점수"], g["정비구역"], g["정비단계"] = 0.0, "", ""
     for _, z in load_zones().iterrows():
