@@ -1,7 +1,7 @@
 """서울 25개 구 매매 실거래가를 공공데이터포털에서 받아 data/trades.parquet 에 저장합니다.
 
 GitHub Actions가 매일 자동으로 실행합니다 (.github/workflows/update-data.yml).
-직접 실행: python collect.py                 (처음엔 24개월, 이후엔 최근 3개월만 새로 받음)
+직접 실행: python collect.py                 (구·종류별로 처음엔 24개월, 이후엔 최근 3개월만 새로 받음)
           python collect.py --gu 마포구 --months 3
 """
 import argparse
@@ -97,11 +97,11 @@ def tidy(df, kind, gu):
     })
 
 
-def collect_all(key, months, gus=None, log=print):
+def collect_all(key, months, gus=None, log=print, kinds=None):
     gus = gus or list(GU)
     frames, fails = [], 0
     for gu in gus:
-        for kind in APIS:
+        for kind in (kinds or list(APIS)):
             n = 0
             for i, ymd in enumerate(recent_months(months)):
                 try:
@@ -141,24 +141,24 @@ def main():
     data = pd.read_parquet(TRADES_PATH) if os.path.exists(TRADES_PATH) else None
     cutoff = pd.Timestamp(recent_months(args.keep)[-1] + "01")
     os.makedirs(DATA_DIR, exist_ok=True)
-    # 구 하나를 받을 때마다 바로 저장 (중간에 멈춰도 받은 만큼은 남도록)
+    # 구·종류 하나를 받을 때마다 바로 저장 (중간에 멈춰도 받은 만큼은 남도록)
     for gu in (args.gu or list(GU)):
-        # 처음 받는 구는 전체 기간, 이미 있는 구는 최근 3개월만
-        have = data is not None and (data["구"] == gu).any()
-        months = args.months or (3 if have else args.keep)
-        start = pd.Timestamp(recent_months(months)[-1] + "01")
-        try:
-            new = collect_all(key, months, [gu])
-        except RuntimeError as e:
-            print(f"{gu}: {e}", flush=True)
-            continue
-        if data is not None:
-            data = data[~((data["구"] == gu) & (data["계약일"] >= start))]
-            new = pd.concat([data, new], ignore_index=True)
-        data = new[new["계약일"] >= cutoff].sort_values("계약일").reset_index(drop=True)
-        data.to_parquet(TRADES_PATH, index=False)
-        print(f"저장: {gu} 포함 전체 {len(data)}건", flush=True)
-
+        for kind in APIS:
+            # 처음 받는 구·종류(예: 새로 승인된 빌라·단독)는 전체 기간, 이미 있으면 최근 3개월만
+            have = data is not None and ((data["구"] == gu) & (data["종류"] == kind)).any()
+            months = args.months or (3 if have else args.keep)
+            start = pd.Timestamp(recent_months(months)[-1] + "01")
+            try:
+                new = collect_all(key, months, [gu], kinds=[kind])
+            except RuntimeError as e:
+                print(f"{gu} {kind}: {e}", flush=True)
+                continue
+            if data is not None:
+                data = data[~((data["구"] == gu) & (data["종류"] == kind) & (data["계약일"] >= start))]
+                new = pd.concat([data, new], ignore_index=True)
+            data = new[new["계약일"] >= cutoff].sort_values("계약일").reset_index(drop=True)
+            data.to_parquet(TRADES_PATH, index=False)
+            print(f"저장: {gu} {kind} 포함 전체 {len(data)}건", flush=True)
 
 if __name__ == "__main__":
     main()
