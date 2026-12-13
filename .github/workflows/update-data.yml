@@ -37,9 +37,9 @@ jobs:
         env:
           KAKAO_REST_KEY: ${{ secrets.KAKAO_REST_KEY }}
         run: python -u geo.py
-      - name: 건축물대장(용적률·대지면적·용도지역) 받기
+      - name: 건축물대장(용적률·대지면적·용도지역) 매일 갱신
         if: always() && hashFiles('data/trades.parquet') != ''
-        timeout-minutes: 60
+        timeout-minutes: 90
         continue-on-error: true
         env:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
