@@ -4,6 +4,8 @@
 데이터(data/*.parquet, *.csv)는 GitHub Actions가 매일 자동으로 갱신합니다.
 """
 import base64
+import hashlib
+import hmac
 import importlib
 import os
 from urllib.parse import quote
@@ -13,6 +15,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 from streamlit_folium import st_folium
+import streamlit.components.v1 as components
 
 import bldg
 import checks
@@ -166,6 +169,52 @@ def get_key(name):
 
 def mtime(path):
     return os.path.getmtime(path) if os.path.exists(path) else 0
+
+
+# ---------------- 비밀번호 화면 (Jack·가족만 쓰기) ----------------
+# Streamlit 앱은 공개로 두고, Secrets 의 APP_PASSWORD 를 아는 사람만 들어올 수 있게 합니다.
+# 한 번 맞게 입력하면 이 기기(브라우저·안드로이드 앱)에 1년 동안 기억합니다 (쿠키에는 비밀번호가 아닌 확인값만 저장).
+AUTH_COOKIE = "jb_auth"
+
+
+def auth_token(pw):
+    return hashlib.sha256(("jackbro-app:" + pw).encode()).hexdigest()[:40]
+
+
+def password_gate():
+    app_pw = get_key("APP_PASSWORD")
+    if not app_pw:
+        return  # 비밀번호를 정하지 않았으면 그냥 열림
+    token = auth_token(str(app_pw))
+    try:
+        cookie = st.context.cookies.get(AUTH_COOKIE, "")
+    except Exception:
+        cookie = ""
+    if st.session_state.get("authed") or hmac.compare_digest(cookie, token):
+        st.session_state.authed = True
+        if st.session_state.pop("save_cookie", False):
+            # 앱 화면(부모 페이지)에 쿠키 저장 → 다음에 열 때 비밀번호를 묻지 않음
+            components.html(
+                "<script>var c='%s=%s; max-age=31536000; path=/; SameSite=Lax; Secure';"
+                "try{window.parent.document.cookie=c}catch(e){}document.cookie=c;</script>" % (AUTH_COOKIE, token),
+                height=0)
+        return
+    st.markdown('<meta name="robots" content="noindex, nofollow">', unsafe_allow_html=True)
+    st.markdown("### 서울 정비지도")
+    st.caption("초대받은 분만 쓸 수 있어요. 비밀번호를 입력해 주세요.")
+    with st.form("login"):
+        pw = st.text_input("비밀번호", type="password")
+        ok = st.form_submit_button("들어가기", width="stretch")
+    if ok:
+        if hmac.compare_digest(pw.strip(), str(app_pw)):
+            st.session_state.authed = True
+            st.session_state.save_cookie = True
+            st.rerun()
+        st.error("비밀번호가 맞지 않아요.")
+    st.stop()
+
+
+password_gate()
 
 
 @st.cache_data(show_spinner="데이터 불러오는 중...")
