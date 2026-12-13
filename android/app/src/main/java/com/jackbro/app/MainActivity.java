@@ -3,9 +3,11 @@ package com.jackbro.app;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Message;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -51,6 +53,9 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
         s.setMediaPlaybackRequiresUserGesture(true);
+        // 웹앱의 버튼 링크(네이버 부동산·카카오맵·기사)는 '새 창'으로 열리므로, 새 창 요청을 받아 바깥 앱으로 넘긴다.
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setUserAgentString(s.getUserAgentString() + " JackbroApp/" + BuildConfig.VERSION_NAME);
 
         CookieManager cm = CookieManager.getInstance();
@@ -58,6 +63,35 @@ public class MainActivity extends Activity {
         cm.setAcceptThirdPartyCookies(web, true);
 
         web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean userGesture, Message resultMsg) {
+                // 새 창 주소를 알아내려고 보이지 않는 임시 WebView를 만든 뒤, 주소가 오면 바깥 앱으로 연다.
+                WebView tmp = new WebView(MainActivity.this);
+                tmp.setWebViewClient(new WebViewClient() {
+                    private boolean done = false;
+                    private void go(WebView v, Uri u) {
+                        if (done || u == null || "about".equals(u.getScheme())) return;
+                        done = true;
+                        if (!openOutside(u)) web.loadUrl(u.toString());
+                        v.stopLoading();
+                        v.destroy();
+                    }
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        go(v, req.getUrl());
+                        return true;
+                    }
+                    @Override
+                    public void onPageStarted(WebView v, String url, Bitmap icon) {
+                        if (url != null) go(v, Uri.parse(url));
+                    }
+                });
+                WebView.WebViewTransport t = (WebView.WebViewTransport) resultMsg.obj;
+                t.setWebView(tmp);
+                resultMsg.sendToTarget();
+                return true;
+            }
+
             @Override
             public void onProgressChanged(WebView view, int p) {
                 bar.setProgress(p);
@@ -110,6 +144,12 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "링크를 열지 못했어요", Toast.LENGTH_SHORT).show();
         }
         return true;
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        CookieManager.getInstance().flush();  // 비밀번호 기억(쿠키)을 바로 저장
     }
 
     @Override

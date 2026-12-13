@@ -59,6 +59,7 @@ def detect_mobile():
 view_pref = st.query_params.get("view", "auto")
 if view_pref not in VIEW_LABELS:
     view_pref = "auto"
+PHONE = detect_mobile()   # 실제 기기가 휴대폰인지 (링크 주소 고를 때 사용)
 IS_DESKTOP = (view_pref == "desktop") or (view_pref == "auto" and not detect_mobile())
 MAP_H = 760 if IS_DESKTOP else 430
 PANEL_H = 430  # 노트북 왼쪽 패널에서 정보·목록이 따로 스크롤되는 높이
@@ -234,7 +235,11 @@ NAVER_TYPES = {"apt": ("complexes", "APT:ABYG:JGC"),            # 아파트·아
 def naver_land(lat=None, lng=None, kind="apt", q="", zoom=17):
     """네이버 부동산 지도를 그 위치에서 바로 열기 (매매 매물·호가). 위치를 모르면 네이버 부동산 검색으로."""
     path, types = NAVER_TYPES[kind]
-    if lat is not None and lng is not None and pd.notna(lat) and pd.notna(lng):
+    has_pos = lat is not None and lng is not None and pd.notna(lat) and pd.notna(lng)
+    if PHONE and has_pos:
+        # 휴대폰에서는 new.land 주소가 모바일 첫 화면으로 바뀌어 위치가 사라지므로 모바일 지도 주소로 바로 연다.
+        return f"https://m.land.naver.com/map/{lat:.6f}:{lng:.6f}:{zoom}/{types}/A1"
+    if has_pos:
         return f"https://new.land.naver.com/{path}?ms={lat:.6f},{lng:.6f},{zoom}&a={types}&e=RETAIL"
     return f"https://new.land.naver.com/{path}?sk=" + quote(q) + f"&a={types}&e=RETAIL"
 
