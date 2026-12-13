@@ -69,13 +69,8 @@ HEADER = "" if IS_DESKTOP else (
     'header[data-testid="stHeader"]{height:0; background:transparent}'
     # 휴대폰: 지도 좌우에 손가락으로 페이지를 스크롤할 수 있는 여백을 둡니다
     'div[data-testid="stElementContainer"]:has(iframe[title^="streamlit_folium"]){padding:0 26px}')
-# 휴대폰: 후보 목록 메뉴(후보 순위 · 잠재 후보지 · 정비구역)를 화면 맨 아래에 고정
-NAV_CSS = "" if IS_DESKTOP else (
-    ".st-key-listnav{position:fixed;left:0;right:0;bottom:0;z-index:999;background:#fff;"
-    "border-top:1px solid var(--line);padding:6px 10px calc(6px + env(safe-area-inset-bottom))}"
-    ".st-key-listnav [data-testid='stButtonGroup'] button{border:0;min-height:42px;border-radius:8px}"
-    ".st-key-listnav [data-testid='stButtonGroup'] button[data-selected='true']{background:var(--brand)!important;border-color:var(--brand)!important}"
-    ".block-container{padding-bottom:80px!important}")
+# 후보 목록 메뉴(후보 순위 · 잠재 후보지 · 정비구역)는 휴대폰도 노트북처럼 목록 바로 위에 둡니다
+NAV_CSS = ""
 st.markdown("""<style>
 .block-container{padding:%s; max-width:%s}
 %s
