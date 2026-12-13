@@ -1,7 +1,17 @@
-# 앱 색상 (우리 앱만의 남색 계열)
+# 앱 디자인 (서울 정비지도): 짙은 청록 기본색 + 가는 회색 선, IBM Plex Sans KR 글꼴
 [theme]
 base = "light"
-primaryColor = "#3b5bdb"
+primaryColor = "#0F4C5C"
 backgroundColor = "#ffffff"
-secondaryBackgroundColor = "#f3f5f9"
-textColor = "#1f2430"
+secondaryBackgroundColor = "#F4F6F5"
+textColor = "#17212B"
+borderColor = "#E3E7E5"
+linkColor = "#0F4C5C"
+linkUnderline = false
+font = "IBM Plex Sans KR:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap, sans-serif"
+baseFontSize = 15
+baseRadius = "8px"
+buttonRadius = "8px"
+showWidgetBorder = true
+metricValueFontWeight = 700
+chartCategoricalColors = ["#0F4C5C", "#9C2F5E", "#6E9FA8", "#C9A227", "#5B6670", "#D1343F", "#2563C9"]
