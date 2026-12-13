@@ -107,7 +107,7 @@ def _dong_reason(r):
     if pd.notna(r["구대비"]):
         out.append(f"구 평균보다 평당가 {abs(r['구대비']) * 100:.0f}% {'낮음' if r['구대비'] < 0 else '높음'}")
     if r["구역"]:
-        out.append(f"🏗️ {r['구역']}")
+        out.append(f"정비구역 {r['구역']}")
     elif r["이웃호재"] > 0:
         out.append("이웃 동에 정비구역")
     return " · ".join(out)

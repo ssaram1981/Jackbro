@@ -1,12 +1,13 @@
 """재건축·재개발 매수 전 체크: 사업 절차(현재 위치·남은 일정), 용적률·사업성, 체크리스트 판정.
 
-판정 신호: green 🟢 괜찮음 / yellow 🟡 주의 / red 🔴 위험 / gray ⚪ 확인 필요(자료 없음)
+판정 신호: green 괜찮음 / yellow 주의 / red 위험 / gray 확인 필요(자료 없음). 화면에서는 색 점으로 표시합니다.
 규정은 2026년 12월 기준입니다 (RULES_AS_OF). 규정이 바뀌면 이 파일의 문구와 판정을 고치세요.
 """
 import pandas as pd
 
 RULES_AS_OF = "2026-12"
-ICON = {"green": "🟢", "yellow": "🟡", "red": "🔴", "gray": "⚪"}
+ICON = {"green": "🟢", "yellow": "🟡", "red": "🔴", "gray": "⚪"}  # 글자만 쓰는 곳용 (앱 화면은 app.dot() 사용)
+LABEL = {"green": "괜찮음", "yellow": "주의", "red": "위험", "gray": "확인 필요"}
 PYEONG = 3.3058
 
 # (단계 이름, 앞 단계에서 이 단계까지 보통 걸리는 햇수, zones.csv 날짜 열)
@@ -321,6 +322,6 @@ def evaluate(item, zone=None, bldg=None, today=None):
     elif idx < 0:
         summary = ("yellow", "아직 정비구역이 아니에요. 사업이 될지 불확실하니 오래 기다릴 각오가 필요해요")
     else:
-        summary = ("green", f"지금 사도 조합원이 될 수 있어요. 🟡 주의 {len(yellow)}개는 아래에서 확인하세요")
+        summary = ("green", f"지금 사도 조합원이 될 수 있어요. 주의 항목 {len(yellow)}개는 아래에서 확인하세요")
     return {"kind": kind, "timeline": tl, "biz": biz, "checks": out, "summary": summary,
             "red": len(red), "yellow": len(yellow)}
