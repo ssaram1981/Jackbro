@@ -59,8 +59,12 @@ def kakao_parcel(key, query):
 
 def call(base, op, key, parcel):
     sg, bj, gb, bun, ji = parcel
-    r = requests.get(f"{base}/{op}", params={"serviceKey": key, "sigunguCd": sg, "bjdongCd": bj, "platGbCd": gb,
-                                             "bun": bun, "ji": ji, "numOfRows": 100, "pageNo": 1}, timeout=15)
+    for attempt in range(3):  # 공공데이터포털이 잠깐 503 등을 내면 조금 쉬었다 다시
+        r = requests.get(f"{base}/{op}", params={"serviceKey": key, "sigunguCd": sg, "bjdongCd": bj, "platGbCd": gb,
+                                                 "bun": bun, "ji": ji, "numOfRows": 100, "pageNo": 1}, timeout=15)
+        if r.status_code < 500 or attempt == 2:
+            break
+        time.sleep(3 * (attempt + 1))
     if r.status_code in (401, 403):
         raise AuthError(f"건축물대장 인증 오류 {r.status_code} (활용신청 승인 확인)")
     r.raise_for_status()
@@ -141,22 +145,25 @@ def main():
     todo = pd.concat([new_t, old_t]).head(PER_RUN)
     codes = dict(zip(known["주소"], known.get("법정동코드", pd.Series(dtype=str))))
     print(f"건축물대장: 새 단지 {min(len(new_t), PER_RUN)}곳 + 다시 확인 {len(todo) - min(len(new_t), PER_RUN)}곳 (저장된 곳 {len(known)})", flush=True)
-    base, new = None, []
+    base, new, fails = None, [], 0
     for i, r in enumerate(todo.itertuples(), 1):
         try:
             parcel = parcel_from_code(codes.get(r.주소)) or kakao_parcel(kakao, r.주소)
             if parcel is None:
                 new.append({"주소": r.주소, "상태": "주소 못 찾음", "조회일": date.today().isoformat()})
                 continue
-            for b in ([base] if base else BASES):
-                try:
-                    recap = call(b, "getBrRecapTitleInfo", key, parcel)
-                    base = b
-                    break
-                except (AuthError, requests.HTTPError) as e:
-                    err = e
-            else:
-                raise AuthError(f"건축물대장 API를 쓸 수 없어요: {err}")
+            if base:
+                recap = call(base, "getBrRecapTitleInfo", key, parcel)
+            else:  # 처음 한 번: 쓸 수 있는 주소 찾기
+                for b in BASES:
+                    try:
+                        recap = call(b, "getBrRecapTitleInfo", key, parcel)
+                        base = b
+                        break
+                    except (AuthError, requests.HTTPError) as e:
+                        err = e
+                else:
+                    raise AuthError(f"건축물대장 API를 쓸 수 없어요: {err}")
             title = [] if recap else call(base, "getBrTitleInfo", key, parcel)
             jijigu = call(base, "getBrJijiguInfo", key, parcel)
             row = summarize_register(recap, title, jijigu)
@@ -164,8 +171,14 @@ def main():
             print(f"중단: {e}", flush=True)  # 승인 전이면 기록하지 않고 내일 다시
             break
         except requests.RequestException as e:
-            print(f"{r.주소}: 네트워크 오류 {e}", flush=True)
+            # 서버 일시 오류(503 등)는 그 단지만 건너뛰고 계속. 연속 30번이면 오늘은 그만 (내일 다시)
+            fails += 1
+            print(f"{r.주소}: 일시 오류, 건너뜀 ({str(e)[:80]})", flush=True)
+            if fails >= 30:
+                print("일시 오류가 계속돼서 오늘은 여기까지 저장합니다", flush=True)
+                break
             continue
+        fails = 0
         new.append({"주소": r.주소, "법정동코드": "".join(parcel), **row, "조회일": date.today().isoformat()})
         if i % 100 == 0:
             print(f"{i}/{len(todo)}", flush=True)
