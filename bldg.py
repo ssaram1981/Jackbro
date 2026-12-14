@@ -14,6 +14,8 @@ from datetime import date
 import pandas as pd
 import requests
 from dotenv import load_dotenv
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 import geo
 import scoring
@@ -24,6 +26,8 @@ BASES = ["https://apis.data.go.kr/1613000/BldRgstHubService",   # 건축HUB 건�
          "https://apis.data.go.kr/1613000/BldRgstService_v2"]   # 예전 주소 (혹시 몰라서 예비로)
 COLS = ["주소", "법정동코드", "대지면적", "연면적", "용적률", "건폐율", "세대수", "동수", "용도지역", "사용승인일", "상태", "조회일"]
 MIN_AGE = 25
+TIME_BUDGET = 75 * 60   # 이 시간(초)이 지나면 받은 만큼 저장하고 끝 (Actions 단계 시간 제한 90분보다 짧게)
+SAVE_EVERY = 100        # 100곳마다 중간 저장 (중간에 멈춰도 받은 만큼은 남도록)
 PER_RUN = 2500          # 하루에 조회할 단지 수 (대상 약 2,300곳을 매일 전부 갱신. API마다 하루 1만 회 한도 안)
 RETRY_DAYS = 30         # 주소를 못 찾았거나 대장이 없던 곳은 30일 뒤 다시 시도
 
@@ -57,14 +61,17 @@ def kakao_parcel(key, query):
             a["main_address_no"].zfill(4), (a.get("sub_address_no") or "0").zfill(4))
 
 
+# 건축물대장 서버가 연결을 자주 끊어서(RemoteDisconnected) 연결이 끊기면 잠깐 쉬고 다시 시도
+SESSION = requests.Session()
+SESSION.mount("https://", HTTPAdapter(max_retries=Retry(
+    total=4, connect=4, read=4, backoff_factor=1.5, status_forcelist=(500, 502, 503, 504),
+    allowed_methods=("GET",), raise_on_status=False)))
+
+
 def call(base, op, key, parcel):
     sg, bj, gb, bun, ji = parcel
-    for attempt in range(3):  # 공공데이터포털이 잠깐 503 등을 내면 조금 쉬었다 다시
-        r = requests.get(f"{base}/{op}", params={"serviceKey": key, "sigunguCd": sg, "bjdongCd": bj, "platGbCd": gb,
-                                                 "bun": bun, "ji": ji, "numOfRows": 100, "pageNo": 1}, timeout=15)
-        if r.status_code < 500 or attempt == 2:
-            break
-        time.sleep(3 * (attempt + 1))
+    r = SESSION.get(f"{base}/{op}", params={"serviceKey": key, "sigunguCd": sg, "bjdongCd": bj, "platGbCd": gb,
+                                            "bun": bun, "ji": ji, "numOfRows": 100, "pageNo": 1}, timeout=15)
     if r.status_code in (401, 403):
         raise AuthError(f"건축물대장 인증 오류 {r.status_code} (활용신청 승인 확인)")
     r.raise_for_status()
@@ -116,13 +123,17 @@ def targets(trades):
     t["연식"] = date.today().year - t["건축년도"]
     t = t.fillna({"지번": "", "이름": ""}).drop_duplicates(["구", "동", "지번"])
     pick = t["연식"] >= MIN_AGE
+    zone_hit = pd.Series(False, index=t.index)
     for _, z in scoring.load_zones().iterrows():
         keys = [k for k in str(z["단지키워드"]).split("|") if k]
         if keys:
-            pick |= (t["구"] == z["구"]) & (t["동"] == z["동"]) & t["이름"].str.contains("|".join(keys))
-    t = t[pick & (t["지번"] != "")]
+            hit = (t["구"] == z["구"]) & (t["동"] == z["동"]) & t["이름"].str.contains("|".join(keys))
+            pick |= hit
+            zone_hit |= hit
+    t = t[pick & (t["지번"] != "")].copy()
+    t["우선"] = (t["구"] == "마포구").astype(int) + zone_hit.astype(int) * 2  # 정비구역 단지 → 마포구 → 나머지 순
     t = t.assign(주소=[geo.addr_key(g, d, j) for g, d, j in zip(t["구"], t["동"], t["지번"])])
-    return t.sort_values("연식", ascending=False)
+    return t.sort_values(["우선", "연식"], ascending=False)
 
 
 def main():
@@ -146,6 +157,7 @@ def main():
     codes = dict(zip(known["주소"], known.get("법정동코드", pd.Series(dtype=str))))
     print(f"건축물대장: 새 단지 {min(len(new_t), PER_RUN)}곳 + 다시 확인 {len(todo) - min(len(new_t), PER_RUN)}곳 (저장된 곳 {len(known)})", flush=True)
     base, new, fails = None, [], 0
+    started = time.time()
     for i, r in enumerate(todo.itertuples(), 1):
         try:
             parcel = parcel_from_code(codes.get(r.주소)) or kakao_parcel(kakao, r.주소)
@@ -180,16 +192,24 @@ def main():
             continue
         fails = 0
         new.append({"주소": r.주소, "법정동코드": "".join(parcel), **row, "조회일": date.today().isoformat()})
-        if i % 100 == 0:
+        if len(new) % SAVE_EVERY == 0:
             print(f"{i}/{len(todo)}", flush=True)
-        time.sleep(0.05)
-    if new:
-        # 같은 주소는 오늘 받은 것으로 바꿔서 저장 (매일 갱신)
-        out = (pd.concat([known, pd.DataFrame(new)], ignore_index=True).reindex(columns=COLS)
-                 .drop_duplicates("주소", keep="last"))
-        out.to_csv(BLDG_PATH, index=False)
-        print(f"저장: 오늘 확인 {len(new)}곳, 전체 {len(out)}곳", flush=True)
+            save(known, new)
+        if time.time() - started > TIME_BUDGET:
+            print("시간 제한이 가까워서 오늘은 여기까지 (내일 이어서)", flush=True)
+            break
+        time.sleep(0.3)  # 서버 부담을 줄여 연결 끊김 줄이기
+    save(known, new)
 
+
+def save(known, new):
+    """같은 주소는 오늘 받은 것으로 바꿔서 저장 (매일 갱신)"""
+    if not new:
+        return
+    out = (pd.concat([known, pd.DataFrame(new)], ignore_index=True).reindex(columns=COLS)
+             .drop_duplicates("주소", keep="last"))
+    out.to_csv(BLDG_PATH, index=False)
+    print(f"저장: 오늘 확인 {len(new)}곳, 전체 {len(out)}곳", flush=True)
 
 if __name__ == "__main__":
     main()
