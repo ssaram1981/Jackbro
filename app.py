@@ -215,7 +215,7 @@ password_gate()
 
 
 @st.cache_data(show_spinner="데이터 불러오는 중...")
-def load_all(_t):
+def load_all(t):
     trades = pd.read_parquet(TRADES)
     summary = scoring.summarize(trades)
     # 정비구역도 후보 한 줄로 추가 (재개발 구역은 빌라·단독 데이터가 없어 가격은 참고값)
@@ -223,8 +223,8 @@ def load_all(_t):
 
 
 @st.cache_data(show_spinner="잠재 후보지 분석 중...")
-def load_prospects(_t):
-    t, s = load_all(_t)
+def load_prospects(t):
+    t, s = load_all(t)
     regs = geo.load_regions().fillna({"동": ""})
     return prospects.apt_prospects(s[s["종류"] != scoring.ZONE_KIND]), prospects.dong_prospects(t, scoring.load_zones(), regs)
 
