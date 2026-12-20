@@ -27,8 +27,8 @@ import scoring
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 BLDG_PATH = os.path.join(DATA_DIR, "bldg.csv")
 BJDONG_PATH = os.path.join(DATA_DIR, "bjdong.csv")
-BASES = ["https://apis.data.go.kr/1613000/BldRgstHubService",   # 건축HUB 건축물대장정보 (2024~)
-         "https://apis.data.go.kr/1613000/BldRgstService_v2"]   # 예전 주소 (혹시 몰라서 예비로)
+LOG_PATH = os.path.join(DATA_DIR, "bldg_log.csv")   # 매일 실행 결과 기록 (몇 곳 받았는지, 멈춘 이유)
+BASE = "https://apis.data.go.kr/1613000/BldRgstHubService"   # 건축HUB 건축물대장정보 (예전 BldRgstService_v2 는 400 오류라 안 씀)
 COLS = ["주소", "법정동코드", "대지면적", "연면적", "용적률", "건폐율", "세대수", "동수", "용도지역", "사용승인일", "상태", "조회일"]
 MIN_AGE = 25
 PER_RUN = 2500          # 하루에 조회할 단지 수 상한 (API마다 하루 1만 회 한도 안)
@@ -191,17 +191,6 @@ def fetch_one(base, key, parcel):
     return summarize_register(recap, title, jijigu)
 
 
-def find_base(key, parcel):
-    err = None
-    for b in BASES:
-        try:
-            call(b, "getBrRecapTitleInfo", key, parcel)
-            return b
-        except (AuthError, requests.RequestException) as e:
-            err = e
-    raise AuthError(f"건축물대장 API를 쓸 수 없어요: {err}")
-
-
 def save(known, new):
     """같은 주소는 새로 받은 것으로 바꿔서 저장"""
     out = (pd.concat([known, pd.DataFrame(new)], ignore_index=True).reindex(columns=COLS)
@@ -210,9 +199,34 @@ def save(known, new):
     return len(out)
 
 
+def write_log(info):
+    """실행 결과 한 줄을 data/bldg_log.csv 에 쌓기 (한국 시간)"""
+    row = {"실행시각": (pd.Timestamp.utcnow() + pd.Timedelta(hours=9)).strftime("%Y-%m-%d %H:%M"),
+           "대상": info.get("대상", 0), "코드준비": info.get("코드준비", 0), "받음": info.get("받음", 0),
+           "일시오류": info.get("일시오류", 0), "저장된곳": info.get("저장된곳", 0), "걸린분": info.get("걸린분", 0),
+           "결과": info.get("결과", "")}
+    old = pd.read_csv(LOG_PATH) if os.path.exists(LOG_PATH) else pd.DataFrame()
+    pd.concat([old, pd.DataFrame([row])], ignore_index=True).tail(365).to_csv(LOG_PATH, index=False)
+    print("기록:", row, flush=True)
+
+
 def main():
-    load_dotenv()
+    info = {"결과": "정상"}
     start = time.time()
+    try:
+        run(info, start)
+    except BaseException as e:
+        info["결과"] = f"오류로 멈춤: {str(e)[:150]}"
+        raise
+    finally:
+        info["걸린분"] = round((time.time() - start) / 60, 1)
+        if "저장된곳" not in info:
+            info["저장된곳"] = len(load_bldg())
+        write_log(info)
+
+
+def run(info, start):
+    load_dotenv()
     key, kakao = os.getenv("DATA_GO_KR_KEY"), os.getenv("KAKAO_REST_KEY")
     if not key:
         raise SystemExit("DATA_GO_KR_KEY 가 필요합니다.")
@@ -229,6 +243,7 @@ def main():
     old_t = tg.merge(k[due & k["주소"].isin(set(tg["주소"]))][["주소", "조회일"]], on="주소")
     old_t = old_t.sort_values("조회일", na_position="first").drop(columns="조회일")
     todo = pd.concat([new_t, old_t]).head(PER_RUN)
+    info["대상"] = len(todo)
     print(f"건축물대장: 새 단지 {min(len(new_t), PER_RUN)}곳 + 다시 확인 {len(todo) - min(len(new_t), PER_RUN)}곳 (저장된 곳 {len(known)})", flush=True)
     if todo.empty:
         return
@@ -249,11 +264,12 @@ def main():
             missing += 1
             continue
         jobs.append((r.주소, parcel))
+    info["코드준비"] = len(jobs)
     print(f"조회 코드 준비: {len(jobs)}곳 (코드 못 찾음 {missing}곳은 다음에)", flush=True)
     if not jobs:
         return
 
-    base = find_base(key, jobs[0][1])
+    base = BASE
     new, lock = [], threading.Lock()
     stop = threading.Event()
     stats = {"fail": 0, "streak": 0, "done": 0}
@@ -268,6 +284,7 @@ def main():
             row = fetch_one(base, key, parcel)
         except AuthError as e:
             print(f"중단: {e}", flush=True)
+            info["결과"] = f"중단: {str(e)[:150]}"
             stop.set()
             return
         except requests.RequestException as e:
@@ -276,6 +293,7 @@ def main():
                 stats["streak"] += 1
                 if stats["streak"] >= 40:
                     print("일시 오류가 계속돼서 오늘은 여기까지 저장합니다", flush=True)
+                    info["결과"] = "일시 오류가 40번 연속이라 멈춤"
                     stop.set()
             print(f"{addr}: 일시 오류, 건너뜀 ({str(e)[:80]})", flush=True)
             return
@@ -292,8 +310,11 @@ def main():
             f.result()
     if stop.is_set() and (time.time() - start) / 60 > MINUTES:
         print(f"{MINUTES:.0f}분이 지나서 오늘은 여기까지 (남은 곳은 내일 이어서)", flush=True)
+        info["결과"] = f"{MINUTES:.0f}분 시간 제한으로 멈춤 (남은 곳은 내일)"
+    info["받음"], info["일시오류"] = len(new), stats["fail"]
     if new:
         n = save(known, new)
+        info["저장된곳"] = n
         print(f"저장: 오늘 확인 {len(new)}곳 (일시 오류 {stats['fail']}곳), 전체 {n}곳", flush=True)
 
 
