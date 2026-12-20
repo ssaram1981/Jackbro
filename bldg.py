@@ -34,7 +34,7 @@ MIN_AGE = 25
 PER_RUN = 2500          # 하루에 조회할 단지 수 상한 (API마다 하루 1만 회 한도 안)
 REFRESH_DAYS = 30       # 받은 곳은 30일마다 다시 확인 (건축물대장은 자주 안 바뀜)
 RETRY_DAYS = 30         # 주소를 못 찾았거나 대장이 없던 곳은 30일 뒤 다시 시도
-WORKERS = 4             # 동시에 조회할 곳 수
+WORKERS = 3             # 동시에 조회할 곳 수 (4곳은 서버가 연결을 자주 끊음)
 SAVE_EVERY = 50         # 이만큼 받을 때마다 중간 저장
 MINUTES = float(os.getenv("BLDG_MINUTES", "80"))  # 이 시간이 지나면 저장하고 멈춤 (Actions 시간초과 전에)
 
@@ -111,10 +111,16 @@ def kakao_parcel(key, query):
 
 def call(base, op, key, parcel):
     sg, bj, gb, bun, ji = parcel
-    for attempt in range(3):  # 공공데이터포털이 잠깐 503 등을 내면 조금 쉬었다 다시
-        r = requests.get(f"{base}/{op}", params={"serviceKey": key, "sigunguCd": sg, "bjdongCd": bj, "platGbCd": gb,
-                                                 "bun": bun, "ji": ji, "numOfRows": 100, "pageNo": 1}, timeout=(5, 20))
-        if r.status_code < 500 or attempt == 2:
+    for attempt in range(4):  # 공공데이터포털이 연결을 끊거나 503 등을 내면 조금 쉬었다 다시
+        try:
+            r = requests.get(f"{base}/{op}", params={"serviceKey": key, "sigunguCd": sg, "bjdongCd": bj, "platGbCd": gb,
+                                                     "bun": bun, "ji": ji, "numOfRows": 100, "pageNo": 1}, timeout=(5, 20))
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == 3:
+                raise
+            time.sleep(2 * (attempt + 1))
+            continue
+        if r.status_code < 500 or attempt == 3:
             break
         time.sleep(3 * (attempt + 1))
     if r.status_code in (401, 403):
