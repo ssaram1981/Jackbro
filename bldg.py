@@ -194,7 +194,16 @@ def fetch_one(base, key, parcel):
     recap = call(base, "getBrRecapTitleInfo", key, parcel)
     title = [] if recap else call(base, "getBrTitleInfo", key, parcel)
     jijigu = call(base, "getBrJijiguInfo", key, parcel)
-    return summarize_register(recap, title, jijigu)
+    row = summarize_register(recap, title, jijigu)
+    if recap and not row.get("용적률"):
+        # 큰 단지는 총괄표제부에 대지면적·용적률이 비어 있는 경우가 많아서 동별 표제부로 다시 계산
+        alt = summarize_register([], call(base, "getBrTitleInfo", key, parcel), jijigu)
+        for k in ("대지면적", "용적률", "건폐율", "사용승인일"):
+            if alt.get(k) and not row.get(k):
+                row[k] = alt[k]
+        if not row.get("세대수") and alt.get("세대수"):
+            row["세대수"] = alt["세대수"]
+    return row
 
 
 def save(known, new):
@@ -246,6 +255,8 @@ def run(info, start):
     ok = k["상태"].isin(["총괄표제부", "표제부"])
     today = pd.Timestamp(date.today())
     due = k["조회일"].isna() | (k["조회일"] <= today - pd.to_timedelta(ok.map({True: REFRESH_DAYS, False: RETRY_DAYS}), unit="D"))
+    # 표제부로 다시 계산하는 기능(2026-12-21) 전에 받은 곳 중 용적률이 빈 곳은 바로 다시
+    due |= ok & (pd.to_numeric(k["용적률"], errors="coerce").fillna(0) <= 0) & (k["조회일"] < pd.Timestamp("2026-12-22"))
     old_t = tg.merge(k[due & k["주소"].isin(set(tg["주소"]))][["주소", "조회일"]], on="주소")
     old_t = old_t.sort_values("조회일", na_position="first").drop(columns="조회일")
     todo = pd.concat([new_t, old_t]).head(PER_RUN)
