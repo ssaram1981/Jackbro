@@ -187,7 +187,7 @@ def business(zone, bldg):
         "기존세대": old_n, "계획세대": new_n,
         "증가율": (new_n - old_n) / old_n if old_n and new_n else None,
         "대지지분_평": share, "비례율": _num(z.get("비례율")),
-        "출처": "건축물대장" if b else "",
+        "출처": "건축물대장" if _num(b.get("용적률")) else ("정비구역 자료" if cur else ""),
     }
 
 
