@@ -307,6 +307,17 @@ def register_of(r):
     return None
 
 
+def far_txt(r):
+    """목록 한 줄에 붙일 ' · 용적률 228%' (건축물대장에 값이 있을 때만)"""
+    if r.get("종류") == ZK:
+        return ""
+    b = registers.get(geo.addr_key(r["구"], r["동"], r["지번"])) or {}
+    v = pd.to_numeric(b.get("용적률"), errors="coerce")
+    if not (pd.notna(v) and v > 0):  # 대장에 없으면 정비구역 자료(zones.csv)의 현재 용적률
+        v = pd.to_numeric((zone_of(r) or {}).get("현재용적률"), errors="coerce") if r.get("정비구역") is not None else None
+    return f" · 용적률 {v:.0f}%" if v is not None and pd.notna(v) and v > 0 else ""
+
+
 def evaluate_row(r):
     item = {"종류": r["종류"], "연식": r.get("연식"),
             "건축년도": None if r["종류"] in (ZK, "아파트") or pd.isna(r.get("연식")) else pd.Timestamp.today().year - r["연식"]}
@@ -842,7 +853,7 @@ def prospect_tab():
             with st.container(key=f"row_pa_{i}"):
                 a, b = st.columns([5, 1], vertical_alignment="center")
                 a.markdown(row_html(i, name_of(r), badge(pid),
-                                    f"{r['구']} {r['동']} · 평당 {pyeong(r['평당가_만원'])} · 거래 {r['거래수']}건",
+                                    f"{r['구']} {r['동']}{far_txt({**r, '종류': '아파트'})} · 평당 {pyeong(r['평당가_만원'])} · 거래 {r['거래수']}건",
                                     won(r["최근가_만원"]), f"<span style='color:{MUTE}'>{r['최근거래일']:%y.%m}</span>",
                                     r["가능성점수"], r["이유"]), unsafe_allow_html=True)
                 if b.button("지도", key=f"pa_{i}", width="stretch"):
@@ -957,13 +968,16 @@ with right if not IS_DESKTOP else right.container(height=PANEL_H, border=False):
             ap = apt_pros[(apt_pros["구"] == r["구"]) & (apt_pros["동"] == r["동"]) & (apt_pros["이름"] == r["이름"])
                           & (apt_pros["지번"] == r["지번"])]
             b = e["biz"]
-            third = (("재건축 가능성", f"{ap.iloc[0]['가능성점수']:.0f}", "정비구역 밖 기준") if len(ap) and not r["정비구역"]
-                     else ("현재 용적률", f"{b['현재용적률']:.0f}%" if b["현재용적률"] else "-", b["출처"] or "건축물대장"))
+            pct_ = lambda v: f"{v:.0f}%" if v else "-"
+            second = [("현재 용적률", pct_(b["현재용적률"]), b["출처"] or "건축물대장 대기"),
+                      ("용도지역", (b["용도지역"] or "-").replace("일반주거지역", "일주").replace("제", "")[:12], ""),
+                      (("재건축 가능성", f"{ap.iloc[0]['가능성점수']:.0f}", "정비구역 밖 기준") if len(ap) and not r["정비구역"]
+                       else ("대지지분", f"{b['대지지분_평']:.1f}평" if b["대지지분_평"] else "-", "세대 평균"))]
             st.markdown(grid_html([
                 ("최근 거래", won(r["최근가_만원"]), f"{r['최근거래일']:%Y.%m}"),
                 ("평당가", pyeong(r["평당가_만원"]), (chg(r["동_상승률"]) + " 동 6개월") if pd.notna(r["동_상승률"]) else ""),
                 ("투자점수", f"<span style='color:{score_color(r['투자점수'])}'>{r['투자점수']:.0f}</span>", "100점 만점"),
-            ]), unsafe_allow_html=True)
+            ] + second), unsafe_allow_html=True)
             if len(ap) and not r["정비구역"]:
                 st.caption(f"재건축 가능성 {ap.iloc[0]['가능성점수']:.0f}점 · {ap.iloc[0]['이유']}")
             st.link_button("매물·호가 보기 (네이버 부동산)",
@@ -1026,7 +1040,7 @@ with right if not IS_DESKTOP else right.container(height=PANEL_H, border=False):
                           if str(r["정비구역"]).endswith("(같은 동)") else f"<span class='tag z'>{stage_short(r['정비단계'])}</span>")
                     over = "<span class='tag red'>예산 초과</span>" if r["최근가_만원"] > budget * 10000 else ""
                     a.markdown(row_html(i, name_of(r), zt + over + badge(r["id"]),
-                                        f"{age(r['연식'])} · {r['구']} {r['동']}",
+                                        f"{age(r['연식'])}{far_txt(r)} · {r['구']} {r['동']}",
                                         won(r["최근가_만원"]), f"<span style='color:{MUTE}'>평당 {pyeong(r['평당가_만원'])}</span>",
                                         r["투자점수"]), unsafe_allow_html=True)
                 if b.button("지도", key=f"go_{i}", width="stretch"):
